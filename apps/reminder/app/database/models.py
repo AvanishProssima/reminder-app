@@ -3,7 +3,16 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import BigInteger, DateTime, String, func
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from apps.reminder.app.database import Base
@@ -37,4 +46,52 @@ class OutboxRecord(Base, TimestampMixin):
     aggregate_id: Mapped[str] = mapped_column(String, nullable=False)
     event_type: Mapped[str] = mapped_column(String, nullable=False)
     payload_digest: Mapped[str] = mapped_column(String, nullable=False)
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
+
+
+class Reminder(Base, TimestampMixin):
+    """A governed notification obligation over a Recipient Set, keyed by stable business id.
+
+    Reconcile converges this row by :attr:`reminder_key`; the row never stores raw
+    contact data or provider state — only digests and references (ADR 0025/0026).
+    """
+
+    __tablename__ = "reminder"
+    __table_args__ = (
+        UniqueConstraint("policy_id", "reminder_key", name="uq_reminder_policy_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    policy_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    policy_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    reminder_key: Mapped[str] = mapped_column(String, nullable=False)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    subject_installation_id: Mapped[str] = mapped_column(String, nullable=False)
+    subject_resource_type: Mapped[str] = mapped_column(String, nullable=False)
+    subject_resource_id: Mapped[str] = mapped_column(String, nullable=False)
+    schedule_payload: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    desired_digest: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="active")
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
+
+
+class RecipientObligation(Base, TimestampMixin):
+    """The independently tracked part of a Reminder owed to one Person Reference.
+
+    Each person gets its own row so delivery success/failure of one never overwrites
+    a sibling (ADR 0030).
+    """
+
+    __tablename__ = "recipient_obligation"
+    __table_args__ = (
+        UniqueConstraint("reminder_id", "person_resource_id", name="uq_obligation_reminder_person"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    reminder_id: Mapped[str] = mapped_column(
+        ForeignKey("reminder.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    person_installation_id: Mapped[str] = mapped_column(String, nullable=False)
+    person_resource_id: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="active")
     version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
