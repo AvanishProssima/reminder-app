@@ -6,6 +6,7 @@ import uuid
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -94,4 +95,52 @@ class RecipientObligation(Base, TimestampMixin):
     person_installation_id: Mapped[str] = mapped_column(String, nullable=False)
     person_resource_id: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False, default="active")
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
+
+
+class AcknowledgementNonce(Base, TimestampMixin):
+    """Single-use, replay-protected nonce for an Explicit Acknowledgement Action.
+
+    Reminder owns this consumption record and atomically applies the Business
+    Acknowledgement; a duplicated event or used/expired nonce cannot ack again
+    (DOMAIN §WhatsApp model; ADR 0095/0096).
+    """
+
+    __tablename__ = "acknowledgement_nonce"
+    __table_args__ = (UniqueConstraint("nonce", name="uq_ack_nonce"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    occurrence_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    obligation_id: Mapped[str] = mapped_column(String, nullable=False)
+    nonce: Mapped[str] = mapped_column(String, nullable=False)
+    permitted_person_resource_id: Mapped[str] = mapped_column(String, nullable=False)
+    delegate_authorized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    action_digest: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    issued_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
+
+
+class BusinessAcknowledgement(Base, TimestampMixin):
+    """Domain evidence that a verified Person completed the acknowledgement."""
+
+    __tablename__ = "business_acknowledgement"
+    __table_args__ = (
+        UniqueConstraint("occurrence_id", name="uq_business_ack_occurrence"),
+        UniqueConstraint("nonce", name="uq_business_ack_nonce"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    occurrence_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    obligation_id: Mapped[str] = mapped_column(String, nullable=False)
+    person_resource_id: Mapped[str] = mapped_column(String, nullable=False)
+    action_digest: Mapped[str] = mapped_column(String, nullable=False)
+    nonce: Mapped[str] = mapped_column(String, nullable=False)
+    acknowledged_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
     version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)

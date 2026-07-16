@@ -81,6 +81,7 @@ class RecipientOccurrence(BaseModel):
     rendered_intent_digest: str | None = None
     delivery_invocation_id: str | None = None
     effect_boundary_at: datetime.datetime | None = None
+    escalated_from: str | None = None
     version: int = 1
 
 
