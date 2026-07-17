@@ -23,6 +23,30 @@ class Settings(BaseSettings):
     # token_verify_signature=True and supplies a real signing key / JWKS.
     token_verify_signature: bool = False
     token_signing_key: str = "dev-insecure-key-rotate-before-production"
+    token_issuer: str = "gateway"
+
+    erp_base_url: str | None = None
+    contact_base_url: str | None = None
+    whatsapp_base_url: str | None = None
+    evidence_store_base_url: str | None = None
+    event_backbone_base_url: str | None = None
+    gateway_base_url: str | None = None
+
+    def validate_production(self) -> None:
+        if self.environment != "production":
+            return
+        if not self.token_verify_signature:
+            raise ValueError("production requires Invocation Token signature verification")
+        endpoints = (
+            self.erp_base_url,
+            self.contact_base_url,
+            self.whatsapp_base_url,
+            self.evidence_store_base_url,
+            self.event_backbone_base_url,
+            self.gateway_base_url,
+        )
+        if any(endpoint is None for endpoint in endpoints):
+            raise ValueError("production requires every neighboring-App endpoint")
 
 
 settings = Settings()

@@ -6,29 +6,17 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from apps.reminder.app.catalog import TENDER_DUE_DATE_POLICY
 from apps.reminder.app.database.models import OutboxRecord, RecipientObligation, Reminder
 from apps.reminder.app.evaluator import EVALUATOR_RELEASE, evaluate
 from apps.reminder.app.reconcile import reconcile
 from contracts.v1.evidence import EvaluationEvidenceBundle, SubjectProjection
 from contracts.v1.identifiers import PersonReference
-from contracts.v1.policy import ReminderPolicy, SuppressionCondition
 
 _OBSERVED = datetime.datetime(2026, 7, 16, 8, 0, tzinfo=datetime.UTC)
 _ASSEMBLED = datetime.datetime(2026, 7, 16, 9, 0, tzinfo=datetime.UTC)
 
-POLICY = ReminderPolicy(
-    policy_id="tender-due-date",
-    version=1,
-    subject_resource_type="erp.tender/v1",
-    event_type="due_date",
-    reminder_key_namespace="tender",
-    anchor_field="dueDate",
-    offset_days=7,
-    direction="before",
-    suppressions=[
-        SuppressionCondition(field="status", operator="in", values=["AWARDED", "CANCELLED"]),
-    ],
-)
+POLICY = TENDER_DUE_DATE_POLICY
 
 
 def _subject(rid: str, status: str, due: str, persons: list[str]) -> SubjectProjection:

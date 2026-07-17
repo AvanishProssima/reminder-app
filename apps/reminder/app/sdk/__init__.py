@@ -43,7 +43,13 @@ def decode_invocation_claims(
             token,
             settings.token_signing_key,
             algorithms=["HS256"],
-            options={"verify_signature": verify, "require": ["exp", "iat", "iss"]},
+            options={
+                "verify_signature": verify,
+                "verify_aud": False,
+                "verify_exp": False,
+                "verify_iat": False,
+                "require": ["exp", "iat", "iss"],
+            },
         )
     except jwt.PyJWTError as exc:
         raise TokenError(f"invalid invocation token: {exc}") from exc
@@ -51,8 +57,13 @@ def decode_invocation_claims(
     if payload.get("aud") != AUDIENCE:
         raise TokenError("wrong audience")
     exp = payload.get("exp")
-    if exp is None or int(exp) < int(time.time()):
+    now = int(time.time())
+    if exp is None or int(exp) <= now:
         raise TokenError("expired or missing exp")
+    if payload.get("iss") != settings.token_issuer:
+        raise TokenError("untrusted issuer")
+    if int(payload.get("iat", now + 1)) > now:
+        raise TokenError("token issued in the future")
 
     try:
         return InvocationClaims(**payload)

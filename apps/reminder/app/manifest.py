@@ -111,6 +111,27 @@ REMINDER_MANIFEST = AppManifest(
             inputSchemaRef="schema://reminder/occurrence-get/v1",
             outputSchemaRef="schema://reminder/recipient-occurrence/v1",
         ),
+        Capability(
+            id="reminder.acknowledge/v1",
+            kind="action",
+            effectClass="app-internal-state",
+            inputSchemaRef="schema://reminder/acknowledgement-request/v1",
+            outputSchemaRef="schema://reminder/acknowledgement-result/v1",
+        ),
+        Capability(
+            id="reminder.automation.invoke/v1",
+            kind="action",
+            effectClass="app-internal-state",
+            inputSchemaRef="schema://reminder/automation-invocation/v1",
+            outputSchemaRef="schema://reminder/automation-outcome/v1",
+        ),
+        Capability(
+            id="reminder.event.consume/v1",
+            kind="action",
+            effectClass="app-internal-state",
+            inputSchemaRef="schema://reminder/channel-event-request/v1",
+            outputSchemaRef="schema://reminder/event-consume-outcome/v1",
+        ),
     ],
     events=[
         EventTypeDef(
@@ -131,5 +152,12 @@ REMINDER_MANIFEST = AppManifest(
     governanceControl={
         "commandSchemaVersions": ["gov://reminder/control/v1"],
         "receiptSchemaVersions": ["gov://reminder/receipt/v1"],
+        "operations": [
+            "withdraw_access",
+            "apply_hold",
+            "release_hold",
+            "inventory_owned_copies",
+            "purge_owned_copies",
+        ],
     },
 )

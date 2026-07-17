@@ -39,3 +39,13 @@ def test_wrong_audience_is_rejected() -> None:
 def test_expired_token_is_rejected() -> None:
     with pytest.raises(TokenError, match="expired"):
         decode_invocation_claims(_make(exp=int(time.time()) - 10), verify_signature=False)
+
+
+def test_expiry_boundary_untrusted_issuer_and_future_issue_fail_closed() -> None:
+    now = int(time.time())
+    with pytest.raises(TokenError, match="expired"):
+        decode_invocation_claims(_make(exp=now), verify_signature=False)
+    with pytest.raises(TokenError, match="issuer"):
+        decode_invocation_claims(_make(iss="other"), verify_signature=False)
+    with pytest.raises(TokenError, match="future"):
+        decode_invocation_claims(_make(iat=now + 60), verify_signature=False)

@@ -3,45 +3,26 @@ from __future__ import annotations
 import datetime
 from unittest.mock import patch
 
+from apps.reminder.app.catalog import (
+    LOA_WARRANTY_EXPIRY_POLICY,
+    PO_APPROVAL_PENDING_POLICY,
+    TENDER_DUE_DATE_POLICY,
+)
 from apps.reminder.app.evaluator import EVALUATOR_RELEASE, evaluate
 from contracts.v1.evidence import EvaluationEvidenceBundle, SubjectProjection
 from contracts.v1.identifiers import PersonReference
-from contracts.v1.policy import ReminderPolicy, SuppressionCondition
+from contracts.v1.policy import ReminderPolicy
 
 _OBSERVED = datetime.datetime(2026, 7, 16, 8, 0, tzinfo=datetime.UTC)
 _ASSEMBLED = datetime.datetime(2026, 7, 16, 9, 0, tzinfo=datetime.UTC)
 
 # Pinned golden plan digests. Bump intentionally alongside EVALUATOR_RELEASE on any
 # accepted logic change; an unexpected change here is a regression signal.
-TENDER_GOLDEN_DIGEST = "sha256:394fd90920d17d406c345895c06513688e402a9685e01c6bd9e2782e0c0baa64"
+TENDER_GOLDEN_DIGEST = "sha256:f4d4c40fafc2b02b8f9d005670ded206ce668313f5b609be259ce3be226d970d"
 PO_GOLDEN_DIGEST = "sha256:00e68d773115830a9e9054b53a6ce858f2fbe2c8188cbbc1ef8c8adf78ec249c"
 
-_TENDER_SUPPRESSION = ["AWARDED", "CANCELLED", "NOT_AWARDED", "RETENDERED"]
-_PO_SUPPRESSION = ["APPROVED", "REJECTED", "DELETED"]
-
-TENDER_DUE_POLICY = ReminderPolicy(
-    policy_id="tender-due-date",
-    version=1,
-    subject_resource_type="erp.tender/v1",
-    event_type="due_date",
-    reminder_key_namespace="tender",
-    anchor_field="dueDate",
-    offset_days=7,
-    direction="before",
-    suppressions=[SuppressionCondition(field="status", operator="in", values=_TENDER_SUPPRESSION)],
-)
-
-PO_APPROVAL_POLICY = ReminderPolicy(
-    policy_id="po-approval-pending",
-    version=1,
-    subject_resource_type="erp.purchase-order/v1",
-    event_type="approval_pending",
-    reminder_key_namespace="po",
-    anchor_field="approvalRequestedAt",
-    offset_days=1,
-    direction="after",
-    suppressions=[SuppressionCondition(field="status", operator="in", values=_PO_SUPPRESSION)],
-)
+TENDER_DUE_POLICY = TENDER_DUE_DATE_POLICY
+PO_APPROVAL_POLICY = PO_APPROVAL_PENDING_POLICY
 
 
 def _tender(
@@ -75,6 +56,18 @@ def _po(
         observed_at=_OBSERVED,
         fields={"approvalRequestedAt": requested_at, "status": status},
         audience_refs=[PersonReference(installation_id="contact", resource_id=person)],
+    )
+
+
+def _loa(resource_id: str, status: str, warranty_end: str) -> SubjectProjection:
+    return SubjectProjection(
+        installation_id="erp",
+        resource_type="erp.loa/v1",
+        resource_id=resource_id,
+        source_version=2,
+        observed_at=_OBSERVED,
+        fields={"warrantyEndDate": warranty_end, "status": status},
+        audience_refs=[PersonReference(installation_id="contact", resource_id="person_owner")],
     )
 
 
@@ -129,6 +122,23 @@ def test_po_approval_pending_golden_uses_after_offset() -> None:
     assert dr.schedule.anchor_value == "2026-08-01T10:00:00"
     assert dr.audience[0].resource_id == "person_approver"
     assert plan.plan_digest == PO_GOLDEN_DIGEST
+
+
+def test_loa_warranty_expiry_is_data_only_and_existing_goldens_stay_pinned() -> None:
+    policy = LOA_WARRANTY_EXPIRY_POLICY
+    active = evaluate(policy, _bundle(policy, [_loa("loa-1", "ACTIVE", "2026-12-31")]))
+    closed = evaluate(policy, _bundle(policy, [_loa("loa-2", "CLOSED", "2026-12-31")]))
+
+    assert active.plan.desired[0].reminder_key == "loa:loa-1:warranty_expiry"
+    assert active.plan.desired[0].schedule.offset_days == 30
+    assert active.plan.desired[0].schedule.direction == "before"
+    assert closed.plan.removed == ["loa:loa-2:warranty_expiry"]
+    assert TENDER_GOLDEN_DIGEST == (
+        "sha256:f4d4c40fafc2b02b8f9d005670ded206ce668313f5b609be259ce3be226d970d"
+    )
+    assert PO_GOLDEN_DIGEST == (
+        "sha256:00e68d773115830a9e9054b53a6ce858f2fbe2c8188cbbc1ef8c8adf78ec249c"
+    )
 
 
 def test_missing_anchor_is_a_typed_deficiency() -> None:

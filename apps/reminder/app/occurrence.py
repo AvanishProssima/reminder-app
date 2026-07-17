@@ -24,6 +24,16 @@ from contracts.v1.occurrence import (
 
 ProviderOutcome = Literal["provider_accepted", "delivered", "read", "failed"]
 
+#: Forward-only ranking of provider-evidence states. A duplicate (equal-rank)
+#: event is an idempotent no-op; a lower-rank event is rejected so evidence can
+#: never move backwards (e.g. a ``read`` cannot regress to ``delivered``).
+_EVIDENCE_RANK: dict[RecipientOccurrenceState, int] = {
+    RecipientOccurrenceState.indeterminate: 0,
+    RecipientOccurrenceState.provider_accepted: 1,
+    RecipientOccurrenceState.delivered: 2,
+    RecipientOccurrenceState.read: 3,
+}
+
 
 def _require(occ: RecipientOccurrence, *allowed: RecipientOccurrenceState) -> None:
     if occ.state not in allowed:
@@ -133,6 +143,42 @@ def apply_provider_outcome(
     occ: RecipientOccurrence, outcome: ProviderOutcome
 ) -> RecipientOccurrence:
     _require(occ, RecipientOccurrenceState.delivery_pending)
+    occ.state = RecipientOccurrenceState(outcome)
+    occ.version += 1
+    return occ
+
+
+def progress_evidence(
+    occ: RecipientOccurrence, outcome: ProviderOutcome
+) -> RecipientOccurrence:
+    """Apply a subsequent Channel Message Event from an evidence state.
+
+    Idempotent for a duplicate (equal-rank) event; rejects a backward move. A
+    ``failed`` event is allowed from any evidence state (including
+    ``indeterminate``); otherwise the occurrence must already hold provider
+    evidence (ADR 0092 — evidence is append-only and never regresses).
+    """
+    if outcome == "failed":
+        if occ.state not in EVIDENCE_STATES:
+            raise OccurrenceTransitionError(
+                f"failure evidence requires a prior evidence state (state={occ.state.value})"
+            )
+        occ.state = RecipientOccurrenceState.failed
+        occ.version += 1
+        return occ
+
+    if occ.state not in EVIDENCE_STATES:
+        raise OccurrenceTransitionError(
+            f"channel event requires a prior evidence state (state={occ.state.value})"
+        )
+    current_rank = _EVIDENCE_RANK[occ.state]
+    target_rank = _EVIDENCE_RANK[RecipientOccurrenceState(outcome)]
+    if target_rank < current_rank:
+        raise OccurrenceTransitionError(
+            f"evidence cannot regress from {occ.state.value} to {outcome}"
+        )
+    if target_rank == current_rank:
+        return occ  # duplicate event: idempotent no-op
     occ.state = RecipientOccurrenceState(outcome)
     occ.version += 1
     return occ

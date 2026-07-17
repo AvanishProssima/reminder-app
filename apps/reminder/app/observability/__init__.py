@@ -8,6 +8,21 @@ from typing import Any
 _FIELDS_NOT_IN_LOGS = ("password", "token", "authorization", "secret", "api_key", "phone", "email")
 
 
+def _redact(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: (
+                "<redacted>"
+                if any(part in str(key).lower() for part in _FIELDS_NOT_IN_LOGS)
+                else _redact(nested)
+            )
+            for key, nested in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [_redact(item) for item in value]
+    return value
+
+
 class JsonFormatter(logging.Formatter):
     """Emit one JSON object per record with opaque fields only.
 
@@ -27,8 +42,8 @@ class JsonFormatter(logging.Formatter):
                 continue
             if key.lower() in _FIELDS_NOT_IN_LOGS:
                 value = "<redacted>"
-            payload[key] = value
-        return json.dumps(payload, default=str, separators=(",", ":"))
+            payload[key] = _redact(value)
+        return json.dumps(_redact(payload), default=str, separators=(",", ":"))
 
 
 def configure_logging(level: str = "INFO") -> None:
