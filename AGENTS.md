@@ -1,209 +1,149 @@
-# AGENTS.md
+# Contributor Guide
 
-Guidance for AI coding agents (and new contributors) working in this repository. Read this before making changes.
+This file is the working contract for contributors and coding agents in the Reminder App
+repository. Keep it short and operational. Normative architecture lives in the sibling
+`Reminder-Agent/docs/` repository; this repository's roadmap is `docs/PLAN.md`.
 
-## Project overview
+## Service Boundary
 
-This is the **Reminder App** — one independently deployable microservice in a governed
-workspace platform. It owns reminder *meaning*: immutable Reminder Policies, a pure
-deterministic evaluator, idempotent reconciliation, schedule materialization, the
-recipient-occurrence lifecycle, the acknowledgement nonce ledger, escalation, and the
-owner-local governance fence for Reminder-owned copies.
+Reminder App is an independently deployable microservice. It owns:
 
-It is **one of four cooperating Apps** (the others — ERP, Contact, WhatsApp — plus the
-App Gateway, Evidence Store, and Event Backbone) that this service consumes through
-**frozen, versioned contracts**. Those neighbors are not in this repo; they are
-represented by contracts in `contracts/v1/` and will be backed by real services or test
-doubles later. **Never import another App's internals or open its database** — hold
-`ResourceReference`/`PersonReference` + digests only.
+- Immutable Reminder Policy releases and Automation bindings.
+- Pure policy evaluation and schedule materialization.
+- Idempotent reconciliation and Reminder-owned persistence.
+- Recipient Occurrence lifecycle and the Effect Boundary.
+- Acknowledgement nonce consumption, escalation, and governance fencing.
+- Lifecycle Events, Audit Outbox records, and durable Temporal work.
 
-The authoritative architecture (the source of truth for any normative question) lives
-in the **sibling repo `Reminder-Agent/docs/`**: `CONTEXT.md` (glossary),
-`docs/architecture/` (Target Architecture, Domain Model & Lifecycles, App Platform
-Contracts), and ADRs `0001`–`0112`. Where this code and those docs disagree, the docs
-win — raise it, don't silently code around it. The build roadmap is `docs/PLAN.md`.
+ERP, Contact, WhatsApp, Gateway, Evidence Store, Event Backbone, and Temporal are external
+dependencies. Consume them through frozen contracts in `contracts/v1/` or injected protocols.
+Never import another App's internals, open its database, or copy its operational truth.
+Store only opaque `ResourceReference`/`PersonReference` values, source versions, and digests.
 
-## Current state (read this carefully)
+## Current Status
 
-**Implemented and tested (milestones M0-M8.9 locally):**
-- `contracts/v1/` — identifiers, RFC 8785 canonicalization/digest, policy, evidence,
-  plan, reconcile, occurrence/materialization, audience, completion, acknowledgement,
-  escalation, channel/orchestration, governance, immutable releases, Automation bindings,
-  and dependency protocols.
-- Pure deterministic `evaluate` → content-addressed `DesiredReminderPlan`.
-- Idempotent `reconcile` → `Reminder` + `RecipientObligation`, atomic Lifecycle Events
-  via the outbox.
-- `materialize` (IANA tz, DST gap/overlap, Business Calendar resolver) → UTC fire
-  instant + provenance.
-- Recipient-occurrence state machine with the **Effect Boundary** fence.
-- Acknowledgement: single-use nonce ledger, atomic Business Acknowledgement.
-- Escalation as a new linked occurrence (source left immutable).
-- Temporal workflow per Recipient Occurrence with stable workflow IDs.
-- Orchestration Adapter with idempotent Work Outbox delivery to Temporal.
-- Revalidation, message preparation, envelope checks, send, reconciliation, and
-  channel-event handling through injected provider seams.
-- Coordinated recipient fan-out with start-skew measurement and deterministic fakes.
-- Owner-local governance tombstone/access fence with strictly ordered, idempotent
-  `withdraw_access`, hold, inventory, and purge commands.
-- Hold-gated two-phase purge with signed Owner Purge Receipts and retryable
-  indeterminate reconciliation.
-- Governance mutations and command rejections recorded atomically through the Audit
-  Outbox using digest-only payloads.
-- Content-addressed PO and Tender policy releases with idempotent publication.
-- Content-addressed `loa-warranty-expiry` data-only policy expansion.
-- Deterministic ERP, Contact, WhatsApp, Evidence Store, Event Backbone, and Gateway fakes.
-- Persisted Recipient Occurrences with atomic Lifecycle Events and durable orchestration
-  work payloads.
-- Shared scheduled/Event-triggered Automation coordinator with authoritative ERP reads.
-- Persistent Event Inbox ordering, stale/gap fences, recovery, and Lifecycle Event-driven
-  orchestration intake.
-- FastAPI app, App Manifest, Audit/Event outbox, Invocation Token validation.
-- Authenticated capability routes for evaluation, reconciliation, retrieval, acknowledgement,
-  Automation invocation, and channel Events.
-- Production-shaped HTTP adapters for Gateway, ERP, Contact, WhatsApp, Evidence Store, and
-  Event Backbone, with typed transport failures and production configuration validation.
-- 15 tables, Alembic migrations, CI on Python 3.11.
+M0-M8.9 are implemented and locally tested. The local suite includes deterministic fakes,
+Temporal certification, API authorization, governance checks, data-only policy expansion, and
+production-shaped HTTP adapters.
 
-**Not yet built (do not assume it exists):**
-- Live conformance against deployed neighboring Apps remains environment-dependent; local HTTP
-  adapters and mocked contract tests are present.
-- Recurrence / rolling horizon and rejection audit-evidence rows remain out of the current M8
-  scope.
+Live neighboring-App conformance is still environment-dependent. It requires deployed
+services, credentials, grants, workload identity, and platform transport certification.
 
-> ⚠️ Green tests certify the local implementation and deterministic fakes. Live neighboring-App
-> conformance still requires deployed services, credentials, grants, and platform-level
-> transport certification.
+Deferred by the current M8 scope:
 
-**M8 initial scope:** the PO Project starts with event/SLA-driven
-`po-approval-pending`; the Tender Project starts with scheduled `tender-due-date`.
-Both use explicit acknowledgement and deterministic neighboring-App fakes before real
-adapters. Eligible occurrences must start Temporal within 60 seconds at 99.9%; fan-out
-cohorts up to 100 target start skew of 5 seconds at p95 and 15 seconds at p99.
+- Recurrence and rolling horizon.
+- Rejection audit-evidence rows.
 
-**M8 status:** M8.0-M8.9 are implemented and tested locally. Live adapter certification is
-dependent on the neighboring platform services. The detailed execution plan and per-slice
-exit gates are in `docs/M8_PLAN.md`.
+## Repository Map
 
-## Setup commands
+```text
+contracts/v1/                    Frozen public and consumed contracts
+contracts/tests/                 Contract tests and digest goldens
+apps/reminder/app/evaluator/     Pure deterministic evaluate()
+apps/reminder/app/materialize.py Pure schedule materialization
+apps/reminder/app/reconcile.py  Idempotent desired-state convergence
+apps/reminder/app/occurrence.py Pure occurrence state machine
+apps/reminder/app/occurrence_service.py Transactional occurrence persistence
+apps/reminder/app/orchestration/ Temporal workflow, adapter, projections, fan-out
+apps/reminder/app/automation.py Shared scheduled/Event coordinator
+apps/reminder/app/event_intake.py Persistent Event Inbox and ordering fences
+apps/reminder/app/governance.py Owner-local access, hold, inventory, and purge
+apps/reminder/app/api/            FastAPI health and capability routes
+apps/reminder/app/adapters/       Production-shaped HTTP adapters
+apps/reminder/tests/              Unit, integration, and certification tests
+migrations/                       Alembic migrations
+docs/                             Roadmaps and operational runbooks
+```
+
+## Invariants
+
+These rules are mandatory:
+
+- `evaluate` and `materialize` are pure: no I/O, wall clock, randomness, or mutation.
+- `reconcile` is idempotent by stable Reminder Key.
+- One Temporal workflow exists per Recipient Occurrence under a stable workflow ID.
+- The Effect Boundary is `ready -> effect_releasing`; post-boundary mutation fails closed.
+- Reschedule, suppress, and cancel are pre-boundary operations only.
+- Acknowledgement requires an explicit action, single-use nonce, exact binding, and verified
+  Contact identity. Free text never completes a reminder.
+- Published `contracts/v1` fields are immutable. Breaking changes require `v2`.
+- Lifecycle, audit, business state, and durable work must commit atomically where specified.
+- Governance commands are ordered, idempotent, and fail closed.
+- Never place raw phone numbers, email addresses, physical addresses, message bodies, JWTs,
+  secrets, or provider payloads in Reminder state, Temporal state, logs, traces, or metric
+  labels.
+- Do not persist operational ERP fields in Reminder state. Keep references, versions, and
+  evidence digests only.
+
+## Development Rules
+
+- Python 3.11 is the supported version; CI runs Python 3.11.
+- Use Pydantic 2 and SQLAlchemy 2 async patterns already established in the repository.
+- Keep lines at 100 characters. Ruff uses `E, F, I, UP, B`.
+- Keep mypy clean for `contracts apps`.
+- Prefer the smallest correct change. Do not add compatibility code without a concrete need.
+- Add or update tests for every behavior change, including rejection and conflict paths.
+- Use `apply_patch` for manual edits.
+- Do not revert unrelated worktree changes.
+- Do not use destructive Git commands such as `git reset --hard` or `git checkout --`.
+
+## Verification
+
+Run the complete gate before committing:
 
 ```bash
-pip install -e ".[dev]"          # install runtime + dev deps (Python >=3.11)
-pytest                           # run all tests (150 locally certified)
-ruff check .                     # lint
-mypy contracts apps              # typecheck
+python -m ruff check .
+python -m mypy contracts apps
+python -m pytest
 ```
 
-If `ruff`/`mypy`/`pytest` are not on your PATH, invoke them as `python -m ruff`,
-`python -m mypy`, `python -m pytest`.
+Run a focused suite when iterating:
 
-CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy contracts apps`, `pytest` on
-Python 3.11 and must stay green on every commit.
-
-## Repository layout
-
-```
-contracts/v1/        frozen, versioned schemas (the public contract surface)
-  identifiers.py     ResourceReference, PersonReference (opaque, no raw addresses)
-  canonical.py       RFC 8785 canonicalization + sha256 digest (content-addressing)
-  policy.py evidence.py plan.py reconcile.py occurrence.py
-  audience.py completion.py acknowledgement.py escalation.py channel.py orchestration.py
-  governance.py      ordered governance commands, inventory, signed purge receipts
-apps/reminder/app/   the microservice
-  evaluator/         PURE deterministic evaluate() — no I/O, no clock
-  reconcile.py       idempotent convergence by stable Reminder Key
-  materialize.py     PURE schedule -> UTC fire instant + provenance
-  occurrence.py      occurrence state machine + Effect Boundary fence
-  orchestration/     Temporal workflow, Work Outbox adapter, provider seams, fan-out
-  acknowledgement.py single-use nonce consume -> Business Acknowledgement
-  escalation.py      new linked escalation occurrence
-  governance.py      tombstone/hold fence, owned-copy inventory and purge reconciliation
-  database/          SQLAlchemy 2 async Base + models (private DB only)
-  models.py          OutboxRecord, Reminder, RecipientObligation, WorkOutboxRecord,
-                     AcknowledgementNonce, BusinessAcknowledgement, GovernanceState,
-                     GovernanceCommandRecord, OwnerPurgeReceiptRecord
-  audit/             append_outbox (commits atomically with business state)
-  api/               health/readiness/metrics routes
-  sdk/               Invocation Token validation (audience + expiry enforced)
-  manifest.py        App Manifest payload (resource types, capabilities, events)
-  main.py settings.py observability/
-apps/reminder/tests/ unit + integration tests (sqlite in-memory via conftest)
-migrations/          Alembic (env.py async); versions/0001_initial through
-                     0009_api_invocation_fence
-.github/workflows/   CI
+```bash
+python -m pytest apps/reminder/tests/test_acknowledgement.py
+python -m pytest apps/reminder/tests/test_orchestration_workflow.py
+python -m pytest apps/reminder/tests/test_m8_certification.py
 ```
 
-## Architecture & ownership rules (non-negotiable)
+Temporal certification tests must fail if the Temporal test server is unavailable. Do not
+silently skip required certification.
 
-These come straight from the ADRs and are enforced by tests where possible:
+## Database And Migrations
 
-- **One authoritative owner per fact/effect.** Private Postgres schema; no foreign keys
-  into another owner's tables; no cross-App joins (ADR 0004).
-- **`evaluate` and `materialize` are pure and deterministic** — no I/O, no wall clock,
-  no randomness. There is an I/O-free guard test on `evaluate`; keep it that way. Same
-  inputs ⇒ same digest, byte-for-byte.
-- **`reconcile` is idempotent** by stable Reminder Key — repeated runs are a no-op and
-  must never duplicate state or events.
-- **One Temporal workflow per Recipient Occurrence** (ADR 0027) — enforced by stable IDs.
-- **Occurrence Effect Boundary is the point of no return** (`ready → effect_releasing`).
-  It is idempotent only for the same intent digest + invocation id; any other replay is
-  a conflict. Reschedule/suppress/cancel are **pre-boundary only** (ADR 0092).
-- **Acknowledgement is explicit only** — verified sender + single-use nonce. Free text,
-  keywords, regex, emojis **never** satisfy a Completion Criterion (ADR 0095; free-text
-  interpretation is explicitly deferred).
-- **No raw phone/email/addresses** in models, logs, events, or Temporal state — only
-  opaque references and digests (ADR 0029). Structured logging already redacts these.
-- **No operational ERP truth copied into state/memory** — references + source versions
-  only (ADR 0080).
-- **Content-addressing is RFC 8785** (`canonical.digest`) for every immutable artifact.
-- **Governance commands are strictly ordered and fail closed** — stale, gapped, and
-  contradictory commands are rejected; access is fenced locally before acknowledgement;
-  an active hold blocks purge; indeterminate purge results remain retryable (ADR 0111).
+- Production schema changes require a new file under `migrations/versions/`.
+- Maintain the Alembic `down_revision` chain.
+- Tests use the shared SQLite fixture and never run Alembic.
+- Never call `Base.metadata.create_all()` against production.
+- Verify a migration with a throwaway database, then remove it:
 
-## Coding conventions
+```bash
+REMINDER_DATABASE_URL=sqlite+aiosqlite:///./_migration_check.db python -m alembic upgrade head
+```
 
-- Python >=3.11 (CI pins 3.11). Pydantic 2 models; SQLAlchemy 2 async `Mapped`.
-- Line length **100**; `ruff` selects `E, F, I, UP, B` (imports must be sorted; modern
-  type syntax). Keep `mypy contracts apps` clean (currently non-strict).
-- **Contracts are immutable per version.** Editing a published `contracts/v1/*` field is
-  a breaking change — create a `v2` instead. Never mutate a model that represents an
-  immutable record (Artifact/Evidence/Plan/Template/Release).
-- Pure functions live in `evaluator/`, `materialize.py`, and the `contracts/v1`
-  predicates. Anything that touches the DB or a clock is a service/action, not pure.
-- Tests use the shared async sqlite fixture in `apps/reminder/tests/conftest.py`
-  (`sessions`). Tests **never** run Alembic and **never** call `Base.metadata.create_all`
-  against a production database.
+Datetimes are timezone-aware. SQLite may return naive values; normalize them at persistence
+boundaries as existing services do.
 
-## Testing instructions
+## Security And Observability
 
-- Add or update tests for anything you change, even if not asked.
-- Keep golden digests in `test_evaluator.py` in sync with intentional evaluator changes
-  (bump `EVALUATOR_RELEASE` and update the pinned digest together).
-- For DST/calendar/Effect-Boundary/nonce behavior, exercise the rejection and conflict
-  paths, not only the happy path.
-- Before committing, the whole suite must pass: `ruff check . && mypy contracts apps &&
-  pytest`.
+- Invocation Tokens always enforce audience, issuer, expiry, issued-at, and capability.
+- Production requires signature verification and all configured neighboring-App endpoints.
+- Nonces reject reuse, expiry, exact-binding mismatch, wrong sender, and unauthorized delegate.
+- Audit and telemetry store digests or bounded classifications, not sensitive payloads.
+- Provider acceptance and delivery latency are separate from Reminder workflow start latency.
 
-## Database & migrations
+## Change Workflow
 
-- Production schema is migration-managed (Alembic). Add a new file under
-  `migrations/versions/` for any model change; `down_revision` chains correctly.
-- Verify a migration applies: `REMINDER_DATABASE_URL=sqlite+aiosqlite:///./_c.db python
-  -m alembic upgrade head`, then delete the throwaway db.
-- Datetimes are timezone-aware; on sqlite they round-trip naive, so comparisons must
-  normalize (see `_aware` in `acknowledgement.py`).
+1. Read this file and the relevant section of `docs/PLAN.md`.
+2. Inspect the existing implementation and tests before editing.
+3. Follow frozen contract and ownership rules.
+4. Add migrations and tests for model or behavior changes.
+5. Run Ruff, mypy, pytest, and the migration smoke test when applicable.
+6. Inspect `git status`, `git diff`, and recent history before committing.
 
-## Security considerations
+Commit messages follow the repository convention:
 
-- Invocation Tokens: audience + expiry are enforced regardless of signature-verification
-  mode (`settings.token_verify_signature` off in dev, on in production with a real key).
-- Acknowledgement nonces are single-use and replay-protected; reuse, expiry, sender
-  mismatch, and unauthorized delegation all fail closed.
-- Never log JWTs, secrets, raw addresses, or audit/event payload bodies.
+```text
+M8: concise change description
+```
 
-## Working in this repo
-
-- Run the verification loop before every commit: `ruff check .`, `mypy contracts apps`,
-  `pytest`. CI runs exactly these.
-- When implementing a milestone, follow `docs/PLAN.md` and the cited ADRs; re-read the
-  relevant ADR in `Reminder-Agent/docs/adr/` first to avoid drift.
-- Commit messages: `Mn: <summary>` matching the existing milestone history.
+Do not commit secrets, tokens, generated databases, or temporary artifacts.
