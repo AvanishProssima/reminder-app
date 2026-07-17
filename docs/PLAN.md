@@ -1,0 +1,129 @@
+# Reminder App Microservice — Focused Implementation Plan
+
+> **Status:** accepted blueprint. **M0–M5 delivered** (see Progress below); M6–M8 pending.
+> **Scope:** deliver the **Reminder App** as a production-shaped, independently deployable microservice. The broader governed platform (Identity, Workspace, App Gateway, ERP/Contact/WhatsApp Apps) is consumed through **frozen versioned contracts backed by test doubles**, not built first.
+> **Normative references:** the authoritative architecture lives in the sibling repo `Reminder-Agent/docs/` — `CONTEXT.md`, `docs/architecture/*` (Target Architecture, Domain Model & Lifecycles, App Platform Contracts), and ADRs `0001`–`0112`. Where this plan simplifies, those docs win.
+> **Origin:** `Reminder-Agent/docs/superpowers/plans/2026-07-16-reminder-app-microservice.md`.
+
+## Progress
+
+| Milestone | Status | Commit | Summary |
+|---|---|---|---|
+| **M0** | ✅ done | `ac2f136` | repo, frozen contracts, RFC 8785 digest, CI |
+| **M1** | ✅ done | `98cff11` | FastAPI app, App Manifest, atomic Audit/Event outbox, Invocation Token validation |
+| **M2** | ✅ done | `c2d2b70` | pure deterministic `evaluate` + plan/evidence contracts (golden digests pinned) |
+| **M3** | ✅ done | `18e7a8d` | idempotent `reconcile` + Reminder/Obligation persistence + Lifecycle Events + Alembic |
+| **M4** | ✅ done | `8af285f` | Schedule Materialization (IANA tz, DST gap/overlap, calendar) + Occurrence FSM + Effect Boundary |
+| **M5** | ✅ done | `77c7e2e` | audience drift, completion criterion, acknowledgement nonce, escalation |
+| **M6** | ⏳ next | — | Temporal: one workflow per Recipient Occurrence + Orchestration Adapter + fan-out + chaos |
+| **M7** | pending | — | governance tombstone/purge + audit + App contract certification |
+| **M8** | pending | — | first real policies (PO+Tender) end-to-end with fakes; then real App seams |
+
+**Current shape:** a rigorously-tested domain engine + frozen contracts (63 tests, ruff + mypy clean, CI green on every commit). The pure/idempotent core, the Effect Boundary fence, and the single-use acknowledgement nonce are built and fuzzed. **Nothing fires end-to-end yet** — that requires M6 (Temporal orchestration) and M8 (first policies + a WhatsApp seam). See `AGENTS.md` for working in this repo.
+
+---
+
+## 0. Why this plan (and not the platform-first one)
+
+The accepted Foundation Plan builds the *entire* platform kernel before any reminder code. That is the correct program-level order, but it delays the Reminder App — the thing we are actually delivering — behind weeks of identity/workspace/gateway work.
+
+This plan inverts the focus: **the Reminder App is the deliverable**, and every platform dependency is a **versioned contract** (`schema://…/v1`) with a **test double** behind it. The contracts and ownership seams are *real* (production-shaped); only the *other services* are simulated. When those services are built later, they implement the same contracts and the doubles are deleted — no Reminder App rewrite.
+
+This is explicitly permitted by the roadmap rule *"frozen contracts before parallel work."*
+
+---
+
+## 1. What the Reminder App owns vs. depends on
+
+### 1.1 Owned (we build, private DB, exclusive writer)
+
+| Aggregate / capability | Source |
+|---|---|
+| Reminder Policy (immutable, versioned) | `DOMAIN_MODEL_AND_LIFECYCLES.md` §Reminder |
+| Reminder Policy Evaluator — **pure `evaluate`** | ADR 0086, 0089 |
+| Evaluation Evidence Bundle (content-addressed input) | ADR 0087, 0088 |
+| Desired Reminder Plan (content-addressed, side-effect-free output) | ADR 0089 |
+| `reconcile` — idempotent state convergence by stable Reminder Key | ADR 0025 |
+| Reminder, Recipient Obligation, Reminder/Recipient Occurrence | ADR 0026, 0030 |
+| Audience Resolution result + drift | CONTEXT.md |
+| Schedule Materialization (rule + calendar → UTC instant) | ADR 0091 |
+| Completion Criterion + Business Acknowledgement (nonce) | ADR 0028, 0095, 0096 |
+| Escalation Occurrence (linked, independent) | ADR 0094 |
+| Reminder Lifecycle Events (outbox) | ADR 0090 |
+| Owner-local tombstone fence + governance-control adapter | ADR 0111, `APP_PLATFORM_CONTRACTS.md` §governance |
+
+### 1.2 Depended-on (frozen contract + test double)
+
+| Dependency | Contract consumed | Effect on Reminder App |
+|---|---|---|
+| App Gateway | Invocation Token, invocation fence, typed outcome | We expose/accept the Gateway contract; a test Gateway harness validates tokens & fences |
+| ERP App | `erp.tender/v1`, `erp.loa/v1`, `erp.purchase-order/v1` profile projections + live-revalidation | Evidence Bundle is built from these; fake ERP returns frozen fixtures + versions |
+| Contact App | `PersonReference`, `audience.resolve`, Channel Address Grant | Recipients are opaque Person Refs; fake Contact resolves POC → Person |
+| WhatsApp App | `message.prepare` (Rendered Message Intent), `send-prepared` (Effect Receipt), Channel Message Events | Reminder stores only intent/message digests + refs; fake WhatsApp returns Effect Receipts |
+| Evidence Store | Evidence Object + Evidence Read Grant | Large bundles stored there; in-process fake for tests |
+| Event Backbone | Event envelope, at-least-once | We publish via outbox; fake backbone + Inbox for tests |
+| Temporal | workflow execution (Recipient Occurrence) | Real Temporal test server (already a dependency) |
+
+> **Hard rule:** the Reminder App **never** imports ERP/Contact/WhatsApp/Gateway internals, never opens their databases, and never sees raw phone/email. It holds `ResourceReference`/`PersonReference` + digests only (ADR 0004, 0029).
+
+---
+
+## 2. Tech stack
+
+Python 3.11 · FastAPI · Pydantic 2 · SQLAlchemy 2 async · PostgreSQL 16 + asyncpg · Alembic · Temporal (worker + test server) · Prometheus client · pytest/pytest-asyncio · Docker Compose · GitHub Actions. RFC 8785 (JSON Canonicalization Scheme) for all content-addressing.
+
+---
+
+## 3. Build milestones (vertical slices)
+
+Each milestone meets the "Definition of done" (`CURRENT_STATE_GAP_ANALYSIS.md:239`): schema migrations, versioned events/errors, authorization, idempotency, telemetry, tests, runbook. A UI demo or happy-path test does **not** close a milestone.
+
+### M0 — Repo bootstrap, contracts, green CI  ✅
+**Exit gate (met):** `git clone … && pip install -e . && pytest` is green; every contract type round-trips and has a stable digest; CI green from a fresh clone with no services running.
+
+### M1 — App skeleton + Manifest + App SDK seams  ✅
+**Exit gate (met):** the app boots; a reconcile stub commits a row + an outbox row in one transaction or rolls back; manifest passes validation; no raw secret/payload in logs.
+
+### M2 — Pure `evaluate` (the heart)  ✅
+**Exit gate (met):** determinism + idempotency proven; `evaluate` performs zero I/O (enforced by test); golden plan digests pinned and reproducible byte-for-byte.
+
+### M3 — Idempotent `reconcile` + persistence + Lifecycle Events  ✅
+**Exit gate (met):** repeated reconcile with the same plan is a no-op; cancelling a no-longer-desired reminder works; multi-recipient partial failure never overwrites a sibling (ADR 0030); events emitted atomically; Alembic migration verified to apply.
+
+### M4 — Schedule Materialization + Occurrence lifecycle + Effect Boundary  ✅
+**Exit gate (met):** DST gap/overlap, calendar non-working-day shift, pre-boundary reschedule, and post-boundary immutability tests pass.
+
+### M5 — Audience, Completion, Acknowledgement, Escalation  ✅
+**Exit gate (met):** duplicate/expired nonce rejected; wrong-sender rejected; authorized-delegate allowed; escalation creates a new occurrence without touching the original; free-text never acknowledges.
+
+### M6 — Temporal occurrence workflow + Orchestration Adapter + Fan-out  ⏳
+**Deliverables:** **Orchestration Adapter** as a Consumer (Inbox + Work Outbox) that idempotently starts/signals one Temporal workflow per Recipient Occurrence under a stable ID; the **Recipient Occurrence workflow** (wait → revalidate → `prepare` → envelope check → Effect Boundary → `send-prepared` → wait Channel Message Events → completion/escalation/correction); **Coordinated Fan-out** with Start-Skew measurement; chaos tests against the real Temporal test server.
+**Exit gate:** crash before/after boundary, duplicate events, Temporal replay, provider timeout, indeterminate reconciliation, cancellation, and 100-recipient fan-out pass.
+
+### M7 — Governance, audit, certification
+**Deliverables:** owner-local tombstone fence; governance-control adapter (`withdraw_access|apply_hold|release_hold|inventory_owned_copies|purge_owned_copies`) returning signed Owner Purge Receipts; Audit Outbox on every mutation; App contract certification checklist.
+**Exit gate:** access disappears before tombstone ack; hold blocks purge; stale/contradictory/gapped commands rejected; indeterminate reconciliation works.
+
+### M8 — First business policies, end-to-end (then expand)
+**Deliverables:** author PO + Tender Reminder Policies as immutable versioned releases bound to Automations; run full cycles against fakes; then add LOA + Tender as **new policy data with zero engine change**.
+**Exit gate:** two complete schedule/event-triggered evaluate→reconcile→orchestrate→deliver(fake)→ack cycles per project; all SLO instrumentation emits.
+
+---
+
+## 4. Contracts produced vs. consumed (frozen at M0, versioned forever)
+
+**Produced:** `reminder.policy/v1`, `reminder.evidence-bundle/v1`, `reminder.desired-plan/v1`, `reminder.recipient-occurrence/v1`, Lifecycle Event types `/v1`, acknowledgement/escalation/audience/completion contracts.
+**Consumed (as interfaces, satisfied by fakes now, real services later):** Gateway invocation/token/outcome, `erp.{tender,loa,purchase-order}/v1` + live-revalidation, Contact `audience.resolve` + Channel Address Grant + Acknowledgement Identity Proof, WhatsApp `message.prepare`/`send-prepared` + Effect Receipt + Channel Message Events, Evidence Object + Read Grant, Event envelope.
+
+> Contract changes never edit a published version — they create `/v2`. This discipline starts at M0.
+
+---
+
+## 5. Non-negotiable guardrails
+- One owner per fact/effect; private DB; no cross-App joins (ADR 0004).
+- `evaluate` and `materialize` are pure/deterministic (no I/O, no wall clock); `reconcile` is idempotent; one Temporal workflow per occurrence (ADR 0027).
+- No reschedule/cancel after the Effect Boundary (ADR 0092).
+- No free-text acknowledgement; explicit action + nonce only (ADR 0095).
+- No raw phone/email anywhere in Reminder/Temporal/logs (ADR 0029).
+- No operational ERP truth in Memory/state — references + versions only (ADR 0080).
+- Production-shaped from commit 1: migrations, idempotency, audit, observability, governance — not "later hardening."
