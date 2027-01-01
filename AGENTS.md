@@ -24,39 +24,51 @@ win — raise it, don't silently code around it. The build roadmap is `docs/PLAN
 
 ## Current state (read this carefully)
 
-**Implemented and tested (milestones M0–M5):**
-- `contracts/v1/` — identifiers, RFC 8785 canonicalization/digest, policy, evidence,
-  plan, reconcile, occurrence/materialization, audience, completion, acknowledgement,
-  escalation.
+**Implemented and tested (milestones M0–M6):**
+- `contracts/v1/` — identifiers, RFC 8785 canonicalization/digest, policy, policy
+  release, evidence, plan, reconcile, occurrence/materialization, audience, completion,
+  acknowledgement, escalation, delivery, workflow signals.
 - Pure deterministic `evaluate` → content-addressed `DesiredReminderPlan`.
-- Idempotent `reconcile` → `Reminder` + `RecipientObligation`, atomic Lifecycle Events
-  via the outbox.
+- Idempotent `reconcile` + occurrence scheduling → `Reminder`, `RecipientObligation`,
+  persisted `Occurrence` rows; atomic Lifecycle Events via the outbox.
 - `materialize` (IANA tz, DST gap/overlap, Business Calendar resolver) → UTC fire
   instant + provenance.
-- Recipient-occurrence state machine with the **Effect Boundary** fence.
 - Acknowledgement: single-use nonce ledger, atomic Business Acknowledgement.
-- Escalation as a new linked occurrence (source left immutable).
-- FastAPI app, App Manifest, Audit/Event outbox, Invocation Token validation.
-- 5 tables, Alembic migrations, CI on Python 3.11.
+- **Temporal orchestration (M6):** one `RecipientOccurrenceWorkflow` per occurrence —
+  waits for the fire instant, live-revalidates, renders via the delivery seam, crosses
+  the Effect Boundary, releases once under a stable invocation id, waits for provider
+  and business evidence, then closes or escalates. Activities in
+  `apps/reminder/app/workflows/activities.py`; 18 chaos tests on the real Temporal
+  test server (`test_workflow.py`).
+- **Orchestration + Delivery Correlation adapters:** outbox → workflow
+  starts/signals/cancels through a deduplicating Consumer Inbox (ADR 0090/0100); 8 tests.
+- **HTTP capability routes** guarded by Invocation Tokens (register policy, reconcile,
+  read occurrence, acknowledge); 11 tests.
+- Contract fakes for WhatsApp and ERP in `apps/reminder/test_support/` — they honour
+  Effect Receipts, exact-replay idempotency, and scripted faults (`ResponseLost`,
+  `ProviderRejected`); 9 contract tests of their own.
+- Demo: `python -m apps.reminder.demo.server` serves a live console at `/demo`
+  (opt-in only, never mounted in production); `apps/reminder/demo/record.py` records a
+  browser-driven run (`video/reminder-app-demo.mp4` in the repo).
+- 9 tables, Alembic migrations to `0003_orchestration`, CI on Python 3.11.
+- **125 tests**; `ruff` + `mypy` clean. A reminder fires end-to-end against a real
+  Temporal server (`temporal server start-dev`).
 
 **Not yet built (do not assume it exists):**
-- **Temporal orchestration** (M6) — the occurrence state machine is pure logic; **no
-  workflow actually waits/fires/sends yet.**
-- **Occurrence persistence** — the FSM runs on in-memory objects.
-- **HTTP routes for `evaluate`/`reconcile`** — they are Python functions, not yet
-  FastAPI endpoints (only health/metrics are exposed).
-- **Any real App seam** (Gateway/ERP/Contact/WhatsApp) — contracts only.
-- Recurrence / rolling horizon; occurrence-level Lifecycle Event emission; rejection
-  audit-evidence rows.
-
-> ⚠️ Green tests do **not** mean a reminder can fire end-to-end today. The pure core is
-> real; the executing system is M6–M8.
+- **Real App seams** — delivery and source go through in-process contract fakes; the
+  Gateway, ERP, Contact, and WhatsApp Apps are still interfaces only (`worker.run`
+  accepts real ports when they exist).
+- Occurrence-level rejection audit-evidence rows; Inbox `work_pending` reclaim worker
+  (a crashed pass is re-driven by the next relay tick).
+- Recurrence / rolling horizon; Coordinated Fan-out start-skew measurement (fan-out
+  itself is tested at 100 recipients); governance tombstone/purge (M7).
+- Free-text acknowledgement proposals; Correction Occurrences.
 
 ## Setup commands
 
 ```bash
 pip install -e ".[dev]"          # install runtime + dev deps (Python >=3.11)
-pytest                           # run all tests (63 as of M5)
+pytest                           # run all tests (125 as of M6)
 ruff check .                     # lint
 mypy contracts apps              # typecheck
 ```
@@ -67,31 +79,59 @@ If `ruff`/`mypy`/`pytest` are not on your PATH, invoke them as `python -m ruff`,
 CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy contracts apps`, `pytest` on
 Python 3.11 and must stay green on every commit.
 
+The Temporal workflow tests use the SDK's time-skipping test server and need no running
+services. To run the system for real:
+
+```bash
+temporal server start-dev                                  # Temporal + UI on :8233
+python -m apps.reminder.demo.server                        # app + worker + console
+# console: http://127.0.0.1:8100/demo  (schedule a reminder from the console's API or
+# seed one with apps/reminder/tests/scenarios.apply_plan, then watch it fire)
+```
+
+Delivery goes to the in-process contract fake — nothing real is ever sent.
+
 ## Repository layout
 
 ```
 contracts/v1/        frozen, versioned schemas (the public contract surface)
   identifiers.py     ResourceReference, PersonReference (opaque, no raw addresses)
   canonical.py       RFC 8785 canonicalization + sha256 digest (content-addressing)
-  policy.py evidence.py plan.py reconcile.py occurrence.py
+  policy.py policy_release.py evidence.py plan.py reconcile.py occurrence.py
   audience.py completion.py acknowledgement.py escalation.py
+  delivery.py        prepare/send/Effect Receipt/Channel Message Event contracts
+  workflow.py        workflow input + signal shapes (references only)
 apps/reminder/app/   the microservice
   evaluator/         PURE deterministic evaluate() — no I/O, no clock
   reconcile.py       idempotent convergence by stable Reminder Key
+  scheduling.py      plan verification + occurrence scheduling (this module owns
+                     reconcile_plan: verify → reconcile → converge occurrences)
+  policies.py        immutable policy-release registry (a version is written once)
   materialize.py     PURE schedule -> UTC fire instant + provenance
-  occurrence.py      occurrence state machine + Effect Boundary fence
+  occurrence.py      occurrence state machine + Effect Boundary fence + event payloads
   acknowledgement.py single-use nonce consume -> Business Acknowledgement
-  escalation.py      new linked escalation occurrence
+  escalation.py      new linked escalation occurrence (pure helper)
+  workflows/         RecipientOccurrenceWorkflow + activities (all I/O lives here;
+                     context bound once per process by the worker)
+  adapters/          Orchestration Adapter + Delivery Correlation Adapter
+                     (Consumer Inbox dedup; ADR 0090/0100)
   database/          SQLAlchemy 2 async Base + models (private DB only)
-  models.py          OutboxRecord, Reminder, RecipientObligation,
-                     AcknowledgementNonce, BusinessAcknowledgement
+  models.py          OutboxRecord, Reminder, RecipientObligation, Occurrence,
+                     AcknowledgementNonce, BusinessAcknowledgement, PolicyRelease,
+                     ConsumerInbox
   audit/             append_outbox (commits atomically with business state)
-  api/               health/readiness/metrics routes
+  api/               health/readiness/metrics + capability routes (token-guarded)
   sdk/               Invocation Token validation (audience + expiry enforced)
+  demo.py            /demo console router (mounted only when create_app(demo=True))
+  worker.py          production-shaped worker: Temporal polling + both relays
   manifest.py        App Manifest payload (resource types, capabilities, events)
   main.py settings.py observability/
-apps/reminder/tests/ unit + integration tests (sqlite in-memory via conftest)
-migrations/          Alembic (env.py async); versions/0001_initial, 0002_acknowledgement
+apps/reminder/test_support/   contract fakes (FakeWhatsApp with Effect Receipts and
+                     scripted faults; FakeErp live-revalidation)
+apps/reminder/tests/ unit + integration + workflow chaos tests (conftest fixtures)
+apps/reminder/demo/  demo server, console page, browser recorder
+migrations/          Alembic (env.py async); versions/0001_initial … 0003_orchestration
+video/               recorded end-to-end demo (MP4 + key frames)
 .github/workflows/   CI
 ```
 
@@ -106,7 +146,8 @@ These come straight from the ADRs and are enforced by tests where possible:
   inputs ⇒ same digest, byte-for-byte.
 - **`reconcile` is idempotent** by stable Reminder Key — repeated runs are a no-op and
   must never duplicate state or events.
-- **One Temporal workflow per Recipient Occurrence** (ADR 0027) — coming in M6.
+- **One Temporal workflow per Recipient Occurrence** (ADR 0027) — `workflows/__init__.py`;
+  started only by the Orchestration Adapter from outbox events, never by reconcile.
 - **Occurrence Effect Boundary is the point of no return** (`ready → effect_releasing`).
   It is idempotent only for the same intent digest + invocation id; any other replay is
   a conflict. Reschedule/suppress/cancel are **pre-boundary only** (ADR 0092).

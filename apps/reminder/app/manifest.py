@@ -111,6 +111,22 @@ REMINDER_MANIFEST = AppManifest(
             inputSchemaRef="schema://reminder/occurrence-get/v1",
             outputSchemaRef="schema://reminder/recipient-occurrence/v1",
         ),
+        Capability(
+            id="reminder.policy.register/v1",
+            kind="action",
+            effectClass="app-internal-state",
+            inputSchemaRef="schema://reminder/policy-release/v1",
+            outputSchemaRef="schema://reminder/policy-release/v1",
+            purposes=["policy-release"],
+        ),
+        Capability(
+            id="reminder.recipient-occurrence.acknowledge/v1",
+            kind="action",
+            effectClass="app-internal-state",
+            inputSchemaRef="schema://reminder/acknowledge-request/v1",
+            outputSchemaRef="schema://reminder/acknowledge-result/v1",
+            purposes=["business-acknowledgement"],
+        ),
     ],
     events=[
         EventTypeDef(
@@ -121,8 +137,29 @@ REMINDER_MANIFEST = AppManifest(
             classifications=["business-metadata"],
         ),
         EventTypeDef(
+            id="reminder.recipient-occurrence.rescheduled/v1",
+            schemaRef="event-schema://reminder/recipient-occurrence-rescheduled/v1",
+            partitionKey="recipientOccurrenceRef",
+            aggregateVersionField="occurrenceVersion",
+            classifications=["business-metadata"],
+        ),
+        EventTypeDef(
+            id="reminder.recipient-occurrence.cancelled/v1",
+            schemaRef="event-schema://reminder/recipient-occurrence-cancelled/v1",
+            partitionKey="recipientOccurrenceRef",
+            aggregateVersionField="occurrenceVersion",
+            classifications=["business-metadata"],
+        ),
+        EventTypeDef(
             id="reminder.recipient-occurrence.satisfied/v1",
             schemaRef="event-schema://reminder/recipient-occurrence-satisfied/v1",
+            partitionKey="recipientOccurrenceRef",
+            aggregateVersionField="occurrenceVersion",
+            classifications=["business-metadata"],
+        ),
+        EventTypeDef(
+            id="reminder.recipient-occurrence.escalation_evaluated/v1",
+            schemaRef="event-schema://reminder/recipient-occurrence-escalation-evaluated/v1",
             partitionKey="recipientOccurrenceRef",
             aggregateVersionField="occurrenceVersion",
             classifications=["business-metadata"],

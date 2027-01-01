@@ -35,3 +35,9 @@ Thumbs.db
 # Local DBs / runtime
 *.sqlite3
 *.db
+
+# Local demo artifacts
+demo.db
+*.db
+_*.log
+_*.db

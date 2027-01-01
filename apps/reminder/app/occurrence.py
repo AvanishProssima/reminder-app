@@ -10,8 +10,12 @@ permitted only while the occurrence remains pre-boundary.
 from __future__ import annotations
 
 import datetime
-from typing import Literal
+from typing import Any, Literal
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from apps.reminder.app.audit import append_outbox
+from apps.reminder.app.database.models import Occurrence
 from contracts.v1.occurrence import (
     EVIDENCE_STATES,
     PRE_BOUNDARY_STATES,
@@ -23,6 +27,29 @@ from contracts.v1.occurrence import (
 )
 
 ProviderOutcome = Literal["provider_accepted", "delivered", "read", "failed"]
+
+#: Stable Temporal workflow identity derived from the occurrence (ADR 0027).
+WORKFLOW_ID_PREFIX = "recipient-occurrence-"
+
+
+def workflow_id_for(occurrence_id: str) -> str:
+    return f"{WORKFLOW_ID_PREFIX}{occurrence_id}"
+
+
+def occurrence_event_payload(occurrence: Occurrence) -> dict[str, Any]:
+    """The body of a Recipient Occurrence Lifecycle Event (references only, ADR 0029)."""
+    return {
+        "occurrence_id": occurrence.id,
+        "reminder_key": occurrence.reminder_key,
+        "person_ref": {
+            "installation_id": occurrence.person_installation_id,
+            "resource_id": occurrence.person_resource_id,
+        },
+        "fire_at_utc": occurrence.fire_at_utc.isoformat() if occurrence.fire_at_utc else None,
+        "occurrence_version": occurrence.version,
+        "schedule_version": occurrence.schedule_version,
+        "workflow_id": workflow_id_for(occurrence.id),
+    }
 
 
 def _require(occ: RecipientOccurrence, *allowed: RecipientOccurrenceState) -> None:
@@ -160,3 +187,26 @@ def suppress(occ: RecipientOccurrence) -> RecipientOccurrence:
     occ.state = RecipientOccurrenceState.suppressed
     occ.version += 1
     return occ
+
+
+async def cancel_occurrence(session: AsyncSession, occurrence: Occurrence) -> Occurrence:
+    """Cancel a pre-boundary occurrence and stage its Lifecycle Event (ADR 0092).
+
+    Caller owns the transaction. Past the Effect Boundary the state machine refuses.
+    """
+    if occurrence.state not in PRE_BOUNDARY_STATES:
+        raise OccurrenceTransitionError(
+            f"occurrence {occurrence.id} crossed the Effect Boundary (state={occurrence.state}); "
+            "cannot be cancelled by policy change"
+        )
+    occurrence.state = RecipientOccurrenceState.cancelled.value
+    occurrence.version += 1
+    await append_outbox(
+        session,
+        aggregate_type="recipient_occurrence",
+        aggregate_id=occurrence.id,
+        event_type="reminder.recipient-occurrence.cancelled/v1",
+        payload=occurrence_event_payload(occurrence),
+        version=occurrence.version,
+    )
+    return occurrence

@@ -24,5 +24,14 @@ class Settings(BaseSettings):
     token_verify_signature: bool = False
     token_signing_key: str = "dev-insecure-key-rotate-before-production"
 
+    # Temporal: where the Recipient Occurrence worker polls, and which workflows it owns.
+    temporal_address: str = "localhost:7233"
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "reminder-recipient-occurrence"
+
+    # Delivery and source seams. Until the real Apps exist behind the Gateway, the
+    # in-process contract fakes stand in for them (see test_support).
+    use_contract_fakes: bool = True
+
 
 settings = Settings()

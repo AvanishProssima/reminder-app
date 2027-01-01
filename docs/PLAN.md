@@ -1,6 +1,6 @@
 # Reminder App Microservice — Focused Implementation Plan
 
-> **Status:** accepted blueprint. **M0–M5 delivered** (see Progress below); M6–M8 pending.
+> **Status:** accepted blueprint. **M0–M6 delivered** (see Progress below); M7–M8 pending.
 > **Scope:** deliver the **Reminder App** as a production-shaped, independently deployable microservice. The broader governed platform (Identity, Workspace, App Gateway, ERP/Contact/WhatsApp Apps) is consumed through **frozen versioned contracts backed by test doubles**, not built first.
 > **Normative references:** the authoritative architecture lives in the sibling repo `Reminder-Agent/docs/` — `CONTEXT.md`, `docs/architecture/*` (Target Architecture, Domain Model & Lifecycles, App Platform Contracts), and ADRs `0001`–`0112`. Where this plan simplifies, those docs win.
 > **Origin:** `Reminder-Agent/docs/superpowers/plans/2026-07-16-reminder-app-microservice.md`.
@@ -15,11 +15,20 @@
 | **M3** | ✅ done | `18e7a8d` | idempotent `reconcile` + Reminder/Obligation persistence + Lifecycle Events + Alembic |
 | **M4** | ✅ done | `8af285f` | Schedule Materialization (IANA tz, DST gap/overlap, calendar) + Occurrence FSM + Effect Boundary |
 | **M5** | ✅ done | `77c7e2e` | audience drift, completion criterion, acknowledgement nonce, escalation |
-| **M6** | ⏳ next | — | Temporal: one workflow per Recipient Occurrence + Orchestration Adapter + fan-out + chaos |
+| **M6** | ✅ done | *(this change)* | Temporal: one workflow per Recipient Occurrence + Orchestration Adapter + fan-out + chaos suite |
 | **M7** | pending | — | governance tombstone/purge + audit + App contract certification |
 | **M8** | pending | — | first real policies (PO+Tender) end-to-end with fakes; then real App seams |
 
-**Current shape:** a rigorously-tested domain engine + frozen contracts (63 tests, ruff + mypy clean, CI green on every commit). The pure/idempotent core, the Effect Boundary fence, and the single-use acknowledgement nonce are built and fuzzed. **Nothing fires end-to-end yet** — that requires M6 (Temporal orchestration) and M8 (first policies + a WhatsApp seam). See `AGENTS.md` for working in this repo.
+**Current shape:** a rigorously-tested domain engine + frozen contracts + a working
+Temporal execution layer (125 tests, ruff + mypy clean, CI green). The pure/idempotent
+core, the Effect Boundary fence, the single-use acknowledgement nonce, occurrence
+persistence, the Orchestration and Delivery Correlation adapters, and token-guarded
+capability routes are built and tested — including an 18-test chaos suite on the real
+Temporal test server (lost responses, boundary conflicts, reschedule/cancel fences,
+stale signals, escalation, 100-recipient fan-out) and a recorded end-to-end demo
+(`video/reminder-app-demo.mp4`). Delivery and source data still flow through in-process
+contract fakes — real App seams are M8. M7 (governance) is next. See `AGENTS.md` for
+working in this repo.
 
 ---
 
