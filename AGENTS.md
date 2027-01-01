@@ -7,14 +7,15 @@ Guidance for AI coding agents (and new contributors) working in this repository.
 This is the **Reminder App** — one independently deployable microservice in a governed
 workspace platform. It owns reminder *meaning*: immutable Reminder Policies, a pure
 deterministic evaluator, idempotent reconciliation, schedule materialization, the
-recipient-occurrence lifecycle, the acknowledgement nonce ledger, and escalation.
+recipient-occurrence lifecycle, the acknowledgement nonce ledger, governance, and
+escalation.
 
 It is **one of four cooperating Apps** (the others — ERP, Contact, WhatsApp — plus the
 App Gateway, Evidence Store, and Event Backbone) that this service consumes through
 **frozen, versioned contracts**. Those neighbors are not in this repo; they are
-represented by contracts in `contracts/v1/` and will be backed by real services or test
-doubles later. **Never import another App's internals or open its database** — hold
-`ResourceReference`/`PersonReference` + digests only.
+represented by contracts in `contracts/v1/` and by in-process contract fakes until the
+real services exist. **Never import another App's internals or open its database** —
+hold `ResourceReference`/`PersonReference` + digests only.
 
 The authoritative architecture (the source of truth for any normative question) lives
 in the **sibling repo `Reminder-Agent/docs/`**: `CONTEXT.md` (glossary),
@@ -24,57 +25,57 @@ win — raise it, don't silently code around it. The build roadmap is `docs/PLAN
 
 ## Current state (read this carefully)
 
-**Implemented and tested (milestones M0–M6):**
-- `contracts/v1/` — identifiers, RFC 8785 canonicalization/digest, policy, policy
-  release, evidence, plan, reconcile, occurrence/materialization, audience, completion,
-  acknowledgement, escalation, delivery, workflow signals.
-- Pure deterministic `evaluate` → content-addressed `DesiredReminderPlan`.
-- Idempotent `reconcile` + occurrence scheduling → `Reminder`, `RecipientObligation`,
-  persisted `Occurrence` rows; atomic Lifecycle Events via the outbox.
-- `materialize` (IANA tz, DST gap/overlap, Business Calendar resolver) → UTC fire
-  instant + provenance.
-- Acknowledgement: single-use nonce ledger, atomic Business Acknowledgement.
-- **Temporal orchestration (M6):** one `RecipientOccurrenceWorkflow` per occurrence —
-  waits for the fire instant, live-revalidates, renders via the delivery seam, crosses
-  the Effect Boundary, releases once under a stable invocation id, waits for provider
-  and business evidence, then closes or escalates. Activities in
-  `apps/reminder/app/workflows/activities.py`; 18 chaos tests on the real Temporal
-  test server (`test_workflow.py`).
-- **Orchestration + Delivery Correlation adapters:** outbox → workflow
-  starts/signals/cancels through a deduplicating Consumer Inbox (ADR 0090/0100); 8 tests.
-- **HTTP capability routes** guarded by Invocation Tokens (register policy, reconcile,
-  read occurrence, acknowledge); 11 tests.
-- Contract fakes for WhatsApp and ERP in `apps/reminder/test_support/` — they honour
-  Effect Receipts, exact-replay idempotency, and scripted faults (`ResponseLost`,
-  `ProviderRejected`); 9 contract tests of their own.
-- Demo: `python -m apps.reminder.demo.server` serves a live console at `/demo`
-  (opt-in only, never mounted in production); `apps/reminder/demo/record.py` records a
-  browser-driven run (`video/reminder-app-demo.mp4` in the repo).
-- 9 tables, Alembic migrations to `0003_orchestration`, CI on Python 3.11.
-- **125 tests**; `ruff` + `mypy` clean. A reminder fires end-to-end against a real
-  Temporal server (`temporal server start-dev`).
+This `master` is the **merge of two parallel delivery lines** — the M6 Temporal
+orchestration line and the M8 vertical-slices line — sharing one private schema.
+Both test suites run green together.
+
+**From the M6 line:**
+- Pure deterministic `evaluate` → content-addressed `DesiredReminderPlan`
+  (`evaluator/`); policy-release registry (`policies.py`).
+- Idempotent `reconcile` + occurrence scheduling (`reconcile.py`, `scheduling.py`) →
+  `Reminder`, `RecipientObligation`, persisted `Occurrence` rows (`recipient_occurrence`).
+- `materialize` (IANA tz, DST gap/overlap, Business Calendar) → UTC fire instant +
+  provenance.
+- **`RecipientOccurrenceWorkflow`** (`workflows/`) — one Temporal workflow per
+  occurrence: waits, live-revalidates, prepares, crosses the Effect Boundary, releases
+  once under a stable invocation id, waits for provider/business evidence, closes or
+  escalates. A validating transition table (`workflows/activities.py:_TRANSITIONS`)
+  enforces the lifecycle and the fence in the persistence layer.
+- Orchestration + Delivery Correlation adapters (`adapters/__init__.py`) over a
+  deduplicating Consumer Inbox; idempotent-start gateway (`worker.py`).
+- Token-guarded capability routes (`api/capabilities.py`); `/demo` console (opt-in);
+  `video/reminder-app-demo.mp4` records a full live cycle.
+- 130 tests including an 18-test chaos suite on the real Temporal test server.
+
+**From the M8 line:**
+- `orchestration/` — parallel workflow/adapter/projection/fan-out implementation over
+  its own tables (`recipient_occurrence_m8`, `work_outbox`, `event_inbox`,
+  `aggregate_event_cursor`, `invocation_fence`).
+- `governance.py` + governance tables — owner-local tombstone/hold/purge with receipts.
+- `automation.py`, `catalog.py`, `publication.py`, `occurrence_service.py`,
+  `event_intake.py`, `channel_event_intake.py`, `lifecycle_events.py`,
+  `api/business.py`, `adapters/http.py` — policy publication, automation intake,
+  business API, HTTP transports.
+- `dependencies.py` — injectable fakes for every neighboring App.
+- Certification suites: `test_m8_certification.py`, `test_governance.py`,
+  `test_orchestration_*`, and more.
+- Alembic chain 0001…0009 (0003 is the merged union step; 0006's occurrence table is
+  `recipient_occurrence_m8` to coexist with M6's `recipient_occurrence`).
 
 **Not yet built (do not assume it exists):**
-- **Real App seams** — delivery and source go through in-process contract fakes; the
-  Gateway, ERP, Contact, and WhatsApp Apps are still interfaces only (`worker.run`
-  accepts real ports when they exist, and logs a loud warning when the fakes are in).
-- The **Work Outbox table** of ADR 0090 is approximated, not built: relay_once
-  receives durably before applying and the gateway treats an already-started id as
-  success, but there is no separate consumer work-queue table yet.
-- **Gap detection** quarantines a version-gapped event for operators; the governed
-  WhatsApp/Reminder state read that would reconcile it is M7+.
-- Escalation effects `supplements`/`transfers` (only `satisfies` and the default
-  `leaves_outstanding` are applied); audience-completion aggregation (M8).
-- Recurrence / rolling horizon; fan-out start-skew measurement (fan-out itself is
-  bounded at 16 concurrent and tested at 100 recipients); worker-restart crash tests
-  (deterministic replay is covered by the Replayer test); governance tombstone/purge
-  (M7). Free-text acknowledgement proposals; Correction Occurrences.
+- The two orchestration engines are **not yet unified** — they coexist deliberately.
+  Unifying (or retiring one) is the next architectural decision; until then, do not
+  mix their tables or import across the two implementations.
+- Real App seams (Gateway/ERP/Contact/WhatsApp) — interfaces + fakes only.
+- Escalation effects `supplements`/`transfers`; audience-completion aggregation.
+- Recurrence / rolling horizon; free-text acknowledgement proposals; Correction
+  Occurrences.
 
 ## Setup commands
 
 ```bash
 pip install -e ".[dev]"          # install runtime + dev deps (Python >=3.11)
-pytest                           # run all tests (130 as of M6)
+pytest                           # run all tests (both suites)
 ruff check .                     # lint
 mypy contracts apps              # typecheck
 ```
@@ -85,83 +86,72 @@ If `ruff`/`mypy`/`pytest` are not on your PATH, invoke them as `python -m ruff`,
 CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy contracts apps`, `pytest` on
 Python 3.11 and must stay green on every commit.
 
-The Temporal workflow tests use the SDK's time-skipping test server and need no running
-services. To run the system for real:
+To run the system for real:
 
 ```bash
 temporal server start-dev                                  # Temporal + UI on :8233
 python -m apps.reminder.demo.server                        # app + worker + console
-# console: http://127.0.0.1:8100/demo  (schedule a reminder from the console's API or
-# seed one with apps/reminder/tests/scenarios.apply_plan, then watch it fire)
+# console: http://127.0.0.1:8100/demo
 ```
 
 Delivery goes to the in-process contract fake — nothing real is ever sent.
+`SETUP.md` carries the full setup/database/API/troubleshooting guide from the M8 line.
 
 ## Repository layout
 
 ```
 contracts/v1/        frozen, versioned schemas (the public contract surface)
-  identifiers.py     ResourceReference, PersonReference (opaque, no raw addresses)
-  canonical.py       RFC 8785 canonicalization + sha256 digest (content-addressing)
-  policy.py policy_release.py evidence.py plan.py reconcile.py occurrence.py
-  audience.py completion.py acknowledgement.py escalation.py
-  delivery.py        prepare/send/Effect Receipt/Channel Message Event contracts
-  workflow.py        workflow input + signal shapes (references only)
+  identifiers.py canonical.py policy.py policy_release.py evidence.py plan.py
+  reconcile.py occurrence.py audience.py completion.py acknowledgement.py
+  escalation.py delivery.py workflow.py api.py channel.py
 apps/reminder/app/   the microservice
   evaluator/         PURE deterministic evaluate() — no I/O, no clock
   reconcile.py       idempotent convergence by stable Reminder Key
-  scheduling.py      plan verification + occurrence scheduling (this module owns
-                     reconcile_plan: verify → reconcile → converge occurrences)
-  policies.py        immutable policy-release registry (a version is written once)
+  scheduling.py      plan verification + occurrence scheduling (M6 reconcile_plan)
+  policies.py        immutable policy-release registry (M6)
   materialize.py     PURE schedule -> UTC fire instant + provenance
-  occurrence.py      occurrence state machine + Effect Boundary fence + event payloads
+  occurrence.py      occurrence FSM + Effect Boundary fence + event payloads
+  occurrence_service.py  M8 transactional occurrence persistence
   acknowledgement.py single-use nonce consume -> Business Acknowledgement
   escalation.py      new linked escalation occurrence (pure helper)
-  workflows/         RecipientOccurrenceWorkflow + activities (all I/O lives here;
-                     context bound once per process by the worker)
-  adapters/          Orchestration Adapter + Delivery Correlation Adapter
-                     (Consumer Inbox dedup; ADR 0090/0100)
-  database/          SQLAlchemy 2 async Base + models (private DB only)
-  models.py          OutboxRecord, Reminder, RecipientObligation, Occurrence,
-                     AcknowledgementNonce, BusinessAcknowledgement, PolicyRelease,
-                     ConsumerInbox
+  workflows/         M6: RecipientOccurrenceWorkflow + activities + transition engine
+  orchestration/     M8: workflow, adapter, projections, fan-out
+  adapters/          M6 adapters (orchestration/correlation) + M8 HTTP transports
+  automation.py event_intake.py channel_event_intake.py lifecycle_events.py
+  catalog.py publication.py governance.py   M8 slices
+  database/ models.py  SQLAlchemy 2 async Base + models (18 tables, both engines)
   audit/             append_outbox (commits atomically with business state)
-  api/               health/readiness/metrics + capability routes (token-guarded)
-  sdk/               Invocation Token validation (audience + expiry enforced)
+  api/               health/metrics + M6 capability routes + M8 business routes
+  sdk/ dependencies.py  Invocation Token validation; injectable fakes
   demo.py            /demo console router (mounted only when create_app(demo=True))
-  worker.py          production-shaped worker: Temporal polling + both relays
-  manifest.py        App Manifest payload (resource types, capabilities, events)
-  main.py settings.py observability/
-apps/reminder/test_support/   contract fakes (FakeWhatsApp with Effect Receipts and
-                     scripted faults; FakeErp live-revalidation)
-apps/reminder/tests/ unit + integration + workflow chaos tests (conftest fixtures)
-apps/reminder/demo/  demo server, console page, browser recorder
-migrations/          Alembic (env.py async); versions/0001_initial … 0003_orchestration
-video/               recorded end-to-end demo (MP4 + key frames)
-.github/workflows/   CI
+  worker.py          production-shaped M6 worker: Temporal polling + both relays
+  manifest.py main.py settings.py observability/
+apps/reminder/test_support/   M6 contract fakes (Effect Receipts, scripted faults)
+apps/reminder/tests/    both suites: M6 chaos/API + M8 certification/governance
+apps/reminder/demo/     demo server, console page, browser recorder
+migrations/             Alembic 0001..0009 (0003 = merged union step)
+video/                  recorded end-to-end demo (MP4 + key frames)
+.github/workflows/      CI
 ```
 
 ## Architecture & ownership rules (non-negotiable)
 
-These come straight from the ADRs and are enforced by tests where possible:
+Straight from the ADRs, enforced by tests where possible:
 
-- **One authoritative owner per fact/effect.** Private Postgres schema; no foreign keys
-  into another owner's tables; no cross-App joins (ADR 0004).
-- **`evaluate` and `materialize` are pure and deterministic** — no I/O, no wall clock,
-  no randomness. There is an I/O-free guard test on `evaluate`; keep it that way. Same
-  inputs ⇒ same digest, byte-for-byte.
-- **`reconcile` is idempotent** by stable Reminder Key — repeated runs are a no-op and
-  must never duplicate state or events.
-- **One Temporal workflow per Recipient Occurrence** (ADR 0027) — `workflows/__init__.py`;
-  started only by the Orchestration Adapter from outbox events, never by reconcile.
-- **Occurrence Effect Boundary is the point of no return** (`ready → effect_releasing`).
-  It is idempotent only for the same intent digest + invocation id; any other replay is
-  a conflict. Reschedule/suppress/cancel are **pre-boundary only** (ADR 0092).
-- **Acknowledgement is explicit only** — verified sender + single-use nonce. Free text,
-  keywords, regex, emojis **never** satisfy a Completion Criterion (ADR 0095; free-text
-  interpretation is explicitly deferred).
-- **No raw phone/email/addresses** in models, logs, events, or Temporal state — only
-  opaque references and digests (ADR 0029). Structured logging already redacts these.
+- **One authoritative owner per fact/effect.** Private schema; no foreign keys into
+  another owner's tables; no cross-App joins (ADR 0004).
+- **`evaluate` and `materialize` are pure and deterministic** — no I/O, no wall clock.
+  The I/O-free guard test on `evaluate` must stay green. Same inputs ⇒ same digest.
+- **`reconcile` is idempotent** by stable Reminder Key — repeats are no-ops.
+- **One Temporal workflow per Recipient Occurrence** (ADR 0027) — started only by an
+  Orchestration Adapter from outbox events, never by reconcile.
+- **Occurrence Effect Boundary is the point of no return.** The transition table in
+  `workflows/activities.py` enforces it in the persistence layer: post-boundary
+  cancel/suppress is fatal, evidence only advances (ADR 0092/0100).
+- **Acknowledgement is explicit only** — verified sender + single-use nonce. Free text
+  never satisfies a Completion Criterion (ADR 0095).
+- **No raw phone/email/addresses** in models, logs, events, or Temporal state — opaque
+  references and digests only (ADR 0029).
 - **No operational ERP truth copied into state/memory** — references + source versions
   only (ADR 0080).
 - **Content-addressing is RFC 8785** (`canonical.digest`) for every immutable artifact.
@@ -169,42 +159,40 @@ These come straight from the ADRs and are enforced by tests where possible:
 ## Coding conventions
 
 - Python >=3.11 (CI pins 3.11). Pydantic 2 models; SQLAlchemy 2 async `Mapped`.
-- Line length **100**; `ruff` selects `E, F, I, UP, B` (imports must be sorted; modern
-  type syntax). Keep `mypy contracts apps` clean (currently non-strict).
+- Line length **100**; `ruff` selects `E, F, I, UP, B`. Keep `mypy contracts apps` clean.
 - **Contracts are immutable per version.** Editing a published `contracts/v1/*` field is
-  a breaking change — create a `v2` instead. Never mutate a model that represents an
-  immutable record (Artifact/Evidence/Plan/Template/Release).
-- Pure functions live in `evaluator/`, `materialize.py`, and the `contracts/v1`
-  predicates. Anything that touches the DB or a clock is a service/action, not pure.
-- Tests use the shared async sqlite fixture in `apps/reminder/tests/conftest.py`
-  (`sessions`). Tests **never** run Alembic and **never** call `Base.metadata.create_all`
-  against a production database.
+  a breaking change — create a `v2` instead. Never mutate an immutable record model.
+- Pure functions live in `evaluator/`, `materialize.py`, and `contracts/v1` predicates.
+  Anything touching DB or a clock is a service/action, not pure.
+- Tests use the shared async sqlite fixtures (`sessions` in conftest, the M6 workflow
+  harness in `test_workflow.py`, the M8 fixtures in their modules). Tests never run
+  Alembic against a production database.
 
 ## Testing instructions
 
 - Add or update tests for anything you change, even if not asked.
 - Keep golden digests in `test_evaluator.py` in sync with intentional evaluator changes
-  (bump `EVALUATOR_RELEASE` and update the pinned digest together).
-- For DST/calendar/Effect-Boundary/nonce behavior, exercise the rejection and conflict
-  paths, not only the happy path.
-- Before committing, the whole suite must pass: `ruff check . && mypy contracts apps &&
+  (bump `EVALUATOR_RELEASE` and update pinned digests together).
+- For DST/calendar/Effect-Boundary/nonce behavior, exercise rejection and conflict paths.
+- Before committing, the whole loop must pass: `ruff check . && mypy contracts apps &&
   pytest`.
 
 ## Database & migrations
 
-- Production schema is migration-managed (Alembic). Add a new file under
-  `migrations/versions/` for any model change; `down_revision` chains correctly.
-- Verify a migration applies: `REMINDER_DATABASE_URL=sqlite+aiosqlite:///./_c.db python
-  -m alembic upgrade head`, then delete the throwaway db.
+- The chain is 0001…0009; **0003 is the merged union step** and 0006's table is
+  `recipient_occurrence_m8` (M6's `Occurrence` keeps `recipient_occurrence`).
+- Add a new file under `migrations/versions/` for any model change; chain `down_revision`.
+- Verify: `REMINDER_DATABASE_URL=sqlite+aiosqlite:///./_c.db python -m alembic upgrade
+  head`, then delete the throwaway db.
 - Datetimes are timezone-aware; on sqlite they round-trip naive, so comparisons must
-  normalize (see `_aware` in `acknowledgement.py`).
+  normalize (`as_utc` in `database/__init__.py`).
 
 ## Security considerations
 
-- Invocation Tokens: audience + expiry are enforced regardless of signature-verification
-  mode (`settings.token_verify_signature` off in dev, on in production with a real key).
-- Acknowledgement nonces are single-use and replay-protected; reuse, expiry, sender
-  mismatch, and unauthorized delegation all fail closed.
+- Invocation Tokens: audience + expiry enforced regardless of signature mode; in
+  production `settings.validate_production()` also requires every neighboring endpoint.
+- Acknowledgement nonces are single-use and replay-protected; every rejection path
+  fails closed.
 - Never log JWTs, secrets, raw addresses, or audit/event payload bodies.
 
 ## Working in this repo

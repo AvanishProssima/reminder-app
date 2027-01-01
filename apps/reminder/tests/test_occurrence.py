@@ -111,3 +111,58 @@ def test_satisfy_requires_provider_evidence() -> None:
     o = _to_ready(_occ())
     with pytest.raises(OccurrenceTransitionError):
         occ.satisfy(o)
+
+
+# -- progress_evidence (post-send Channel Message Events) -------------------- #
+
+
+def _to_evidence(state: RecipientOccurrenceState) -> RecipientOccurrence:
+    o = _to_ready(_occ())
+    occ.begin_delivery(o, "intent-1", "inv-1", BOUNDARY)
+    occ.mark_delivery_pending(o)
+    return occ.apply_provider_outcome(o, state)  # type: ignore[arg-type]
+
+
+def test_progress_evidence_advances_forward() -> None:
+    o = _to_evidence(RecipientOccurrenceState.provider_accepted)
+    occ.progress_evidence(o, "delivered")
+    assert o.state == RecipientOccurrenceState.delivered
+    occ.progress_evidence(o, "read")
+    assert o.state == RecipientOccurrenceState.read
+
+
+def test_progress_evidence_duplicate_is_idempotent_noop() -> None:
+    o = _to_evidence(RecipientOccurrenceState.delivered)
+    version_before = o.version
+    occ.progress_evidence(o, "delivered")  # same-rank duplicate
+    assert o.state == RecipientOccurrenceState.delivered
+    assert o.version == version_before  # no version bump
+
+
+def test_progress_evidence_rejects_backward_move() -> None:
+    o = _to_evidence(RecipientOccurrenceState.read)
+    with pytest.raises(OccurrenceTransitionError):
+        occ.progress_evidence(o, "delivered")  # cannot regress
+
+
+def test_progress_evidence_failed_allowed_from_evidence_state() -> None:
+    o = _to_evidence(RecipientOccurrenceState.delivered)
+    occ.progress_evidence(o, "failed")
+    assert o.state == RecipientOccurrenceState.failed
+
+
+def test_progress_evidence_resolves_from_indeterminate() -> None:
+    # Indeterminate is reached from effect_releasing (send crashed before the
+    # provider returned); a later reconcile resolves it forward to evidence.
+    o = _to_ready(_occ())
+    occ.begin_delivery(o, "intent-1", "inv-1", BOUNDARY)
+    occ.mark_indeterminate(o)
+    assert o.state == RecipientOccurrenceState.indeterminate
+    occ.progress_evidence(o, "delivered")  # indeterminate -> resolved forward
+    assert o.state == RecipientOccurrenceState.delivered
+
+
+def test_progress_evidence_requires_prior_evidence() -> None:
+    o = _to_ready(_occ())  # state == ready (pre-evidence)
+    with pytest.raises(OccurrenceTransitionError):
+        occ.progress_evidence(o, "delivered")

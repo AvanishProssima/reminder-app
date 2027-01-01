@@ -14,7 +14,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from apps.reminder.app.acknowledgement import acknowledge
+from apps.reminder.app.catalog import POLICY_RELEASES
 from apps.reminder.app.database.models import Occurrence
+from apps.reminder.app.governance import assert_access_allowed
 from apps.reminder.app.policies import (
     PolicyReleaseConflict,
     get_release,
@@ -31,6 +33,7 @@ from contracts.v1.acknowledgement import (
     ExplicitAcknowledgementAction,
 )
 from contracts.v1.evidence import EvaluationEvidenceBundle
+from contracts.v1.identifiers import ResourceReference
 from contracts.v1.plan import DesiredReminderPlan
 from contracts.v1.policy_release import ReminderPolicyRelease
 
@@ -123,11 +126,28 @@ async def register_policy_release(
     dependencies=[Depends(require_capability("reminder.policy.get/v1"))],
 )
 async def read_policy_release(policy_id: str, version: int, request: Request):
+    # Governance first: a withdrawn or held policy fails closed (M8 line).
     async with request.app.state.sessions() as session:
+        await assert_access_allowed(
+            session,
+            ResourceReference(
+                installation_id="install-1",
+                resource_type="reminder.policy/v1",
+                resource_id=policy_id,
+            ),
+        )
         row = await get_release(session, policy_id, version)
-    if row is None:
-        raise HTTPException(status_code=404, detail="no such policy release")
-    return {"policy_id": policy_id, "version": version, "policy": row.payload["policy"]}
+    if row is not None:
+        return {"policy_id": policy_id, "version": version, "policy": row.payload["policy"]}
+    # fall back to the M8 built-in catalog when this release was never registered here
+    for release in POLICY_RELEASES:
+        if release.policy_id == policy_id and release.release_version == version:
+            return {
+                "policy_id": policy_id,
+                "version": version,
+                "policy_id_only_shape": release,
+            }
+    raise HTTPException(status_code=404, detail="no such policy release")
 
 
 @router.post("/reconcile", dependencies=[Depends(require_capability("reminder.reconcile/v1"))])

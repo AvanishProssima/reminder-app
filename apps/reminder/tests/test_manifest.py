@@ -30,6 +30,13 @@ def test_manifest_declares_governance_control_section() -> None:
     gc = REMINDER_MANIFEST.governanceControl
     assert gc["commandSchemaVersions"]
     assert gc["receiptSchemaVersions"]
+    assert set(gc["operations"]) == {
+        "withdraw_access",
+        "apply_hold",
+        "release_hold",
+        "inventory_owned_copies",
+        "purge_owned_copies",
+    }
 
 
 def test_manifest_digest_is_stable() -> None:

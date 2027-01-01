@@ -1,8 +1,13 @@
-"""policy releases, occurrences, and the consumer inbox
+"""merged orchestration schema: M6 occurrences + policy releases + work outbox
 
 Revision ID: 0003_orchestration
 Revises: 0002_acknowledgement
-Create Date: 2027-01-01
+Create Date: 2026-07-17 (union of the M6 and M8 lines' first schema step)
+
+Creates the M6 line's tables (policy release registry, consumer inbox, recipient
+occurrence with the Effect Boundary columns) plus the M8 line's work_outbox. Later
+steps in the chain (0004..0009) belong to the M8 line; 0006's own occurrence table
+lives under the name ``recipient_occurrence_m8`` to coexist with this one.
 """
 
 from __future__ import annotations
@@ -16,6 +21,8 @@ revision: str = "0003_orchestration"
 down_revision: str | None = "0002_acknowledgement"
 branch_labels: Sequence[str] | None = None
 depends_on: Sequence[str] | None = None
+
+
 
 
 def upgrade() -> None:
@@ -120,6 +127,25 @@ def upgrade() -> None:
         sqlite_where=sa.text("escalated_from IS NULL"),
     )
 
+    # -- from the M8 line: the consumer work-queue table (ADR 0090/0094)
+    op.create_table(
+        "work_outbox",
+        sa.Column("id", sa.String(), primary_key=True),
+        sa.Column("occurrence_id", sa.String(), nullable=False),
+        sa.Column("command_type", sa.String(), nullable=False),
+        sa.Column("payload_digest", sa.String(), nullable=False),
+        sa.Column("status", sa.String(), nullable=False),
+        sa.Column("attempts", sa.Integer(), nullable=False),
+        sa.Column("version", sa.BigInteger(), nullable=False),
+        sa.UniqueConstraint(
+            "occurrence_id", "command_type", name="uq_work_outbox_occurrence_command"
+        ),
+        *timestamps,
+    )
+    op.create_index("ix_work_outbox_occurrence_id", "work_outbox", ["occurrence_id"])
+
+
+
 
 def downgrade() -> None:
     op.drop_index("uq_occurrence_obligation_version", table_name="recipient_occurrence")
@@ -130,3 +156,7 @@ def downgrade() -> None:
     op.drop_table("consumer_inbox")
     op.drop_index("ix_reminder_policy_release_policy_id", table_name="reminder_policy_release")
     op.drop_table("reminder_policy_release")
+
+    # -- M8 work_outbox
+    op.drop_index("ix_work_outbox_occurrence_id", table_name="work_outbox")
+    op.drop_table("work_outbox")

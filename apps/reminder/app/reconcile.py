@@ -14,17 +14,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.reminder.app.audit import append_outbox
 from apps.reminder.app.database.models import RecipientObligation, Reminder
 from contracts.v1.canonical import digest
-from contracts.v1.identifiers import PersonReference
+from contracts.v1.identifiers import PersonReference, ResourceReference
 from contracts.v1.plan import DesiredReminderPlan
 from contracts.v1.reconcile import DeclarationOutcome, ReconciliationOutcome
 
 
-async def reconcile(session: AsyncSession, plan: DesiredReminderPlan) -> ReconciliationOutcome:
+async def reconcile(
+    session: AsyncSession,
+    plan: DesiredReminderPlan,
+    *,
+    scope_subject: ResourceReference | None = None,
+) -> ReconciliationOutcome:
     desired_by_key = {d.reminder_key: d for d in plan.desired}
 
-    existing_result = await session.execute(
-        select(Reminder).where(Reminder.policy_id == plan.policy_id, Reminder.status == "active")
-    )
+    existing_query = select(Reminder).where(Reminder.policy_id == plan.policy_id)
+    if scope_subject is not None:
+        existing_query = existing_query.where(
+            Reminder.subject_installation_id == scope_subject.installation_id,
+            Reminder.subject_resource_type == scope_subject.resource_type,
+            Reminder.subject_resource_id == scope_subject.resource_id,
+        )
+    existing_result = await session.execute(existing_query)
     existing_by_key = {row.reminder_key: row for row in existing_result.scalars()}
 
     outcomes: list[DeclarationOutcome] = []
@@ -34,10 +44,11 @@ async def reconcile(session: AsyncSession, plan: DesiredReminderPlan) -> Reconci
         existing = existing_by_key.get(key)
 
         if existing is not None:
-            if existing.desired_digest == new_digest:
+            if existing.desired_digest == new_digest and existing.status == "active":
                 outcomes.append(DeclarationOutcome(reminder_key=key, action="unchanged"))
                 continue
             existing.desired_digest = new_digest
+            existing.status = "active"
             existing.policy_version = plan.policy_version
             existing.event_type = desired.event_type
             existing.schedule_payload = desired.schedule.model_dump(mode="json")
@@ -80,7 +91,7 @@ async def reconcile(session: AsyncSession, plan: DesiredReminderPlan) -> Reconci
             outcomes.append(DeclarationOutcome(reminder_key=key, action="created"))
 
     for key, existing in existing_by_key.items():
-        if key not in desired_by_key:
+        if key not in desired_by_key and existing.status == "active":
             existing.status = "cancelled"
             existing.version += 1
             obl_result = await session.execute(
@@ -134,6 +145,9 @@ async def _reconcile_obligations(
                     version=1,
                 )
             )
+        elif existing[person_id].status != "active":
+            existing[person_id].status = "active"
+            existing[person_id].version += 1
 
     for person_id, obligation in existing.items():
         if person_id not in desired_persons and obligation.status == "active":

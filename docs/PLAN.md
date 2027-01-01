@@ -1,6 +1,8 @@
 # Reminder App Microservice — Focused Implementation Plan
 
-> **Status:** accepted blueprint. **M0–M6 delivered** (see Progress below); M7–M8 pending.
+> **Status:** accepted blueprint. **M0–M6 delivered on the M6 line (reviewed, chaos
+> suite, live demo); the parallel line's M6–M8 slices (certification, governance,
+> work outbox, HTTP adapters) are merged into the same master. Both suites green.**
 > **Scope:** deliver the **Reminder App** as a production-shaped, independently deployable microservice. The broader governed platform (Identity, Workspace, App Gateway, ERP/Contact/WhatsApp Apps) is consumed through **frozen versioned contracts backed by test doubles**, not built first.
 > **Normative references:** the authoritative architecture lives in the sibling repo `Reminder-Agent/docs/` — `CONTEXT.md`, `docs/architecture/*` (Target Architecture, Domain Model & Lifecycles, App Platform Contracts), and ADRs `0001`–`0112`. Where this plan simplifies, those docs win.
 > **Origin:** `Reminder-Agent/docs/superpowers/plans/2026-07-16-reminder-app-microservice.md`.
@@ -15,20 +17,19 @@
 | **M3** | ✅ done | `18e7a8d` | idempotent `reconcile` + Reminder/Obligation persistence + Lifecycle Events + Alembic |
 | **M4** | ✅ done | `8af285f` | Schedule Materialization (IANA tz, DST gap/overlap, calendar) + Occurrence FSM + Effect Boundary |
 | **M5** | ✅ done | `77c7e2e` | audience drift, completion criterion, acknowledgement nonce, escalation |
-| **M6** | ✅ done | *(this change)* | Temporal: one workflow per Recipient Occurrence + Orchestration Adapter + fan-out + chaos suite |
-| **M7** | pending | — | governance tombstone/purge + audit + App contract certification |
-| **M8** | pending | — | first real policies (PO+Tender) end-to-end with fakes; then real App seams |
+| **M6** | ✅ done | `f24f609`+ | Temporal: one workflow per Recipient Occurrence + Orchestration Adapter + fan-out + chaos suite |
+| **M7** | ✅ certified locally (M8 line) | `aef85a4` | Governance tombstone/purge, ordered commands, digest-only audit, rejection paths |
+| **M8** | ✅ implemented locally (M8 line) | `aef85a4` | Delivery/ack loop, APIs, SLO telemetry, PO/Tender certification, LOA expansion, HTTP adapters |
 
-**Current shape:** a rigorously-tested domain engine + frozen contracts + a working
-Temporal execution layer (125 tests, ruff + mypy clean, CI green). The pure/idempotent
-core, the Effect Boundary fence, the single-use acknowledgement nonce, occurrence
-persistence, the Orchestration and Delivery Correlation adapters, and token-guarded
-capability routes are built and tested — including an 18-test chaos suite on the real
-Temporal test server (lost responses, boundary conflicts, reschedule/cancel fences,
-stale signals, escalation, 100-recipient fan-out) and a recorded end-to-end demo
-(`video/reminder-app-demo.mp4`). Delivery and source data still flow through in-process
-contract fakes — real App seams are M8. M7 (governance) is next. See `AGENTS.md` for
-working in this repo.
+**Current shape:** the merge of two parallel delivery lines sharing one private
+schema — the reviewed M6 Temporal execution layer (chaos suite on the real test
+server, recorded end-to-end demo in `video/reminder-app-demo.mp4`) plus the M8 line's
+certification suites, governance fence, work outbox, event intake, policy
+publication, business APIs, and HTTP adapters. Both test suites run green together
+(`ruff` + `mypy` clean). The two orchestration engines coexist deliberately
+(`workflows/` vs `orchestration/`); unifying or retiring one is the next
+architectural decision. Real App seams remain fakes until the neighboring Apps exist.
+See `AGENTS.md` for the merged layout and rules.
 
 ---
 
@@ -105,17 +106,39 @@ Each milestone meets the "Definition of done" (`CURRENT_STATE_GAP_ANALYSIS.md:23
 ### M5 — Audience, Completion, Acknowledgement, Escalation  ✅
 **Exit gate (met):** duplicate/expired nonce rejected; wrong-sender rejected; authorized-delegate allowed; escalation creates a new occurrence without touching the original; free-text never acknowledges.
 
-### M6 — Temporal occurrence workflow + Orchestration Adapter + Fan-out  ⏳
+### M6 — Temporal occurrence workflow + Orchestration Adapter + Fan-out  ✅ certified locally
 **Deliverables:** **Orchestration Adapter** as a Consumer (Inbox + Work Outbox) that idempotently starts/signals one Temporal workflow per Recipient Occurrence under a stable ID; the **Recipient Occurrence workflow** (wait → revalidate → `prepare` → envelope check → Effect Boundary → `send-prepared` → wait Channel Message Events → completion/escalation/correction); **Coordinated Fan-out** with Start-Skew measurement; chaos tests against the real Temporal test server.
 **Exit gate:** crash before/after boundary, duplicate events, Temporal replay, provider timeout, indeterminate reconciliation, cancellation, and 100-recipient fan-out pass.
 
-### M7 — Governance, audit, certification
+ADR 0090 requirements are covered locally by the persistent Inbox, ordering and gap fences,
+governed recovery reads, Lifecycle Event adapter, and content-addressed durable Work Outbox
+payloads.
+
+### M7 — Governance, audit, certification  ✅ certified locally
 **Deliverables:** owner-local tombstone fence; governance-control adapter (`withdraw_access|apply_hold|release_hold|inventory_owned_copies|purge_owned_copies`) returning signed Owner Purge Receipts; Audit Outbox on every mutation; App contract certification checklist.
 **Exit gate:** access disappears before tombstone ack; hold blocks purge; stale/contradictory/gapped commands rejected; indeterminate reconciliation works.
 
 ### M8 — First business policies, end-to-end (then expand)
-**Deliverables:** author PO + Tender Reminder Policies as immutable versioned releases bound to Automations; run full cycles against fakes; then add LOA + Tender as **new policy data with zero engine change**.
-**Exit gate:** two complete schedule/event-triggered evaluate→reconcile→orchestrate→deliver(fake)→ack cycles per project; all SLO instrumentation emits.
+**Deliverables:** author immutable, versioned `po-approval-pending` and
+`tender-due-date` Reminder Policy releases bound to Automations. PO is triggered by the
+ERP `PENDING_APPROVAL` status-transition Event and an SLA timer; Tender is date-driven
+from `dueDate`. Run both full cycles against deterministic ERP, Contact, WhatsApp,
+Evidence Store, Event Backbone, and Gateway fakes, then expand with additional PO,
+Tender, and LOA policy data with zero engine change.
+
+**M8.0 prerequisites:** persist Recipient Occurrences; emit occurrence Lifecycle Events
+atomically; implement ADR 0090 Inbox ordering/deduplication/gap recovery; make Work Outbox
+commands crash-durable; connect explicit acknowledgement to a durable Temporal signal;
+and instrument the authoritative timeliness and fan-out SLOs.
+
+**Execution status:** M8.0-M8.9 are implemented locally. Live HTTP adapter conformance requires
+the external Gateway, ERP, Contact, WhatsApp, Evidence Store, and Event Backbone deployments.
+
+**Exit gate:** two complete schedule/event-triggered
+evaluate→reconcile→orchestrate→deliver(fake)→ack cycles per project; 99.9% of eligible
+occurrences are measurable from scheduled UTC instant to Temporal start acceptance within
+60 seconds; fan-out cohorts up to 100 emit p95 ≤ 5 seconds and p99 ≤ 15 seconds start-skew
+measurements; provider delivery latency remains a separate dependency SLI.
 
 ---
 

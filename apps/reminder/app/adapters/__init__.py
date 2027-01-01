@@ -17,6 +17,15 @@ from typing import Any, Protocol
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from apps.reminder.app.adapters.http import (
+    HttpContactAdapter,
+    HttpERPAdapter,
+    HttpEventBackboneAdapter,
+    HttpEvidenceStoreAdapter,
+    HttpGatewayAdapter,
+    HttpWhatsAppAdapter,
+    build_http_adapters,
+)
 from apps.reminder.app.database.models import ConsumerInbox, Occurrence, OutboxRecord
 from apps.reminder.app.occurrence import workflow_id_for
 from contracts.v1.delivery import ChannelMessageEvent, ProviderOutcome
@@ -251,3 +260,13 @@ class DeliveryCorrelationAdapter:
                 if await self.consume(session, event):
                     applied += 1
         return applied
+
+__all__ = [
+    "HttpContactAdapter",
+    "HttpERPAdapter",
+    "HttpEventBackboneAdapter",
+    "HttpEvidenceStoreAdapter",
+    "HttpGatewayAdapter",
+    "HttpWhatsAppAdapter",
+    "build_http_adapters",
+]
