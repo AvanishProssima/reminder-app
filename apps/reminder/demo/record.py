@@ -5,6 +5,9 @@
 Seeds a reminder that fires seconds later, records the demo console while the
 workflow waits, releases, delivers, and completes, then saves the video. The browser
 clicks the same buttons a person would; nothing is scripted through the back door.
+
+Needs Playwright installed separately (it is deliberately not a project dependency):
+pip install playwright && playwright install chromium
 """
 
 from __future__ import annotations

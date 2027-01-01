@@ -32,6 +32,10 @@ OutcomeStatus = Literal[
 ]
 
 
+#: Normalized provider evidence, ordered: acceptance, then delivery, then read.
+ProviderOutcome = Literal["provider_accepted", "delivered", "read", "failed"]
+
+
 class PrepareRequest(BaseModel):
     """Input to ``whatsapp.message.prepare/v1``: an approved template plus typed values."""
 
@@ -100,5 +104,5 @@ class ChannelMessageEvent(BaseModel):
     channel_message_ref: str
     invocation_id: str
     business_reference: str
-    outcome: Literal["provider_accepted", "delivered", "read", "failed"]
+    outcome: ProviderOutcome
     occurred_at: datetime.datetime

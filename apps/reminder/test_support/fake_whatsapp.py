@@ -23,12 +23,11 @@ from contracts.v1.delivery import (
     ChannelMessageEvent,
     EffectReceipt,
     PrepareRequest,
+    ProviderOutcome,
     RenderedMessageIntent,
     SendPreparedRequest,
     TypedOutcome,
 )
-
-ProviderOutcome = str  # one of provider_accepted | delivered | read | failed
 
 
 class SendFault(Exception):
@@ -60,6 +59,7 @@ class FakeWhatsApp:
         self.sends: list[SendPreparedRequest] = []
         self.outbox: list[ChannelMessageEvent] = []
         self._on_send: Callable[[SendPreparedRequest], Awaitable[None]] | None = None
+        self.unresolvable = False  # script: reconcile can never prove the outcome
         self._seq = 0
 
     # -- scripting hooks -------------------------------------------------
@@ -79,7 +79,7 @@ class FakeWhatsApp:
                 channel_message_ref=self.channel_message_for(invocation_id),
                 invocation_id=invocation_id,
                 business_reference=self._business_refs[invocation_id],
-                outcome=outcome,  # type: ignore[arg-type]
+                outcome=outcome,
                 occurred_at=at or datetime.datetime.now(datetime.UTC),
             )
         )
@@ -131,6 +131,8 @@ class FakeWhatsApp:
 
     async def reconcile_invocation(self, invocation_id: str) -> EffectReceipt:
         """Effect-free reconciliation read (APP_PLATFORM_CONTRACTS.md §Effect Receipt)."""
+        if self.unresolvable:
+            return EffectReceipt(invocation_id=invocation_id, effect="indeterminate")
         return self._receipts.get(invocation_id) or EffectReceipt(
             invocation_id=invocation_id, effect="absent"
         )

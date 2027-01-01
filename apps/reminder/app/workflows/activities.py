@@ -15,22 +15,27 @@ from __future__ import annotations
 import asyncio
 import datetime
 from collections.abc import Callable
-from typing import Any, Literal
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from apps.reminder.app.database.models import Occurrence, OutboxRecord, RecipientObligation
+from apps.reminder.app.audit import append_outbox
+from apps.reminder.app.database.models import Occurrence, RecipientObligation
+from apps.reminder.app.evaluator import is_suppressed
 from apps.reminder.app.occurrence import occurrence_event_payload
 from apps.reminder.app.policies import get_release
-from contracts.v1.canonical import digest
 from contracts.v1.delivery import (
+    EffectReceipt,
     PrepareRequest,
+    RenderedMessageIntent,
     RevalidatedSubject,
     SendPreparedRequest,
+    TypedOutcome,
 )
 from contracts.v1.identifiers import PersonReference, ResourceReference
 from contracts.v1.occurrence import RecipientOccurrenceState
@@ -41,34 +46,31 @@ from contracts.v1.policy_release import ReminderPolicyRelease
 # Gateway clients in production and with the fakes in tests and the demo.
 
 
-class DeliveryPort:
+class DeliveryPort(Protocol):
     """The WhatsApp App's capabilities, as the Reminder App consumes them."""
 
-    async def prepare(self, request: PrepareRequest) -> Any:
-        raise NotImplementedError
-
-    async def send_prepared(self, request: SendPreparedRequest) -> Any:
-        raise NotImplementedError
-
-    async def reconcile_invocation(self, invocation_id: str) -> Any:
-        raise NotImplementedError
+    async def prepare(self, request: PrepareRequest) -> RenderedMessageIntent: ...
+    async def send_prepared(self, request: SendPreparedRequest) -> TypedOutcome: ...
+    async def reconcile_invocation(self, invocation_id: str) -> EffectReceipt: ...
 
 
-class SourcePort:
+class SourcePort(Protocol):
     """The ERP App's live-revalidation capability (ADR 0031)."""
 
-    async def revalidate(self, subject: ResourceReference) -> RevalidatedSubject:
-        raise NotImplementedError
+    async def revalidate(self, subject: ResourceReference) -> RevalidatedSubject: ...
 
 
-class ActivityContext(BaseModel):
-    """What activities need at runtime. ``sessions`` is an async session factory."""
+@dataclass(frozen=True)
+class ActivityContext:
+    """What activities need at runtime. ``sessions`` is an async session factory.
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    A plain dataclass, not a model: the ports are Protocols, which describe shape
+    rather than carry data, so there is nothing for pydantic to validate here.
+    """
 
     sessions: async_sessionmaker[AsyncSession]
-    delivery: Any
-    source: Any
+    delivery: DeliveryPort
+    source: SourcePort
 
 
 #: Process-wide binding. Temporal runs activities on its own threads, so a contextvar
@@ -113,10 +115,16 @@ class CloseOccurrenceArgs(BaseModel):
 
 
 class RevalidationResult(BaseModel):
-    """What live revalidation concluded about an occurrence about to fire."""
+    """What live revalidation concluded about an occurrence about to fire.
+
+    ``acknowledgement_window_seconds`` carries the policy release's own window so the
+    workflow times escalation by the policy that is actually registered, not by a
+    default (ADR 0094).
+    """
 
     decision: Literal["send", "suppress", "cancel"]
     reason: str = ""
+    acknowledgement_window_seconds: int | None = None
 
 
 class PreparedMessage(BaseModel):
@@ -181,35 +189,147 @@ def _person(occurrence: Occurrence) -> PersonReference:
     )
 
 
-def _event(occurrence: Occurrence, event_type: str) -> OutboxRecord:
-    return OutboxRecord(
-        aggregate_type="recipient_occurrence",
-        aggregate_id=occurrence.id,
-        event_type=event_type,
-        payload_digest=digest(occurrence_event_payload(occurrence)),
-        version=occurrence.version,
+#: The accepted transition table for persisted occurrences (DOMAIN_MODEL - Occurrence
+#: lifecycle). Terminal states map to nothing; evidence states may only advance.
+_TRANSITIONS: dict[RecipientOccurrenceState, frozenset[RecipientOccurrenceState]] = {
+    RecipientOccurrenceState.planned: frozenset(
+        {
+            RecipientOccurrenceState.scheduled,
+            RecipientOccurrenceState.cancelled,
+            RecipientOccurrenceState.suppressed,
+        }
+    ),
+    RecipientOccurrenceState.scheduled: frozenset(
+        {
+            RecipientOccurrenceState.revalidating,
+            RecipientOccurrenceState.cancelled,
+            RecipientOccurrenceState.suppressed,
+        }
+    ),
+    RecipientOccurrenceState.revalidating: frozenset(
+        {
+            RecipientOccurrenceState.ready,
+            RecipientOccurrenceState.effect_releasing,
+            RecipientOccurrenceState.cancelled,
+            RecipientOccurrenceState.suppressed,
+        }
+    ),
+    RecipientOccurrenceState.ready: frozenset(
+        {
+            RecipientOccurrenceState.effect_releasing,
+            RecipientOccurrenceState.cancelled,
+            RecipientOccurrenceState.suppressed,
+        }
+    ),
+    RecipientOccurrenceState.effect_releasing: frozenset(
+        {
+            RecipientOccurrenceState.delivery_pending,
+            RecipientOccurrenceState.indeterminate,
+            RecipientOccurrenceState.failed,
+        }
+    ),
+    RecipientOccurrenceState.delivery_pending: frozenset(
+        {
+            RecipientOccurrenceState.provider_accepted,
+            RecipientOccurrenceState.delivered,
+            RecipientOccurrenceState.read,
+            RecipientOccurrenceState.failed,
+            RecipientOccurrenceState.indeterminate,
+            RecipientOccurrenceState.escalation_evaluated,
+            # A Business Acknowledgement satisfies without any provider evidence
+            # (ADR 0095): the criterion is met, not the channel receipt.
+            RecipientOccurrenceState.satisfied,
+        }
+    ),
+    RecipientOccurrenceState.provider_accepted: frozenset(
+        {
+            RecipientOccurrenceState.delivered,
+            RecipientOccurrenceState.read,
+            RecipientOccurrenceState.satisfied,
+            RecipientOccurrenceState.indeterminate,
+            RecipientOccurrenceState.escalation_evaluated,
+        }
+    ),
+    RecipientOccurrenceState.delivered: frozenset(
+        {
+            RecipientOccurrenceState.read,
+            RecipientOccurrenceState.satisfied,
+            RecipientOccurrenceState.indeterminate,
+            RecipientOccurrenceState.escalation_evaluated,
+        }
+    ),
+    RecipientOccurrenceState.read: frozenset(
+        {
+            RecipientOccurrenceState.satisfied,
+            RecipientOccurrenceState.indeterminate,
+            RecipientOccurrenceState.escalation_evaluated,
+        }
+    ),
+    RecipientOccurrenceState.indeterminate: frozenset(),
+    RecipientOccurrenceState.failed: frozenset(),
+    RecipientOccurrenceState.satisfied: frozenset(),
+    RecipientOccurrenceState.suppressed: frozenset(),
+    RecipientOccurrenceState.cancelled: frozenset(),
+    RecipientOccurrenceState.escalation_evaluated: frozenset(),
+}
+
+
+_PROVIDER_OUTCOMES = frozenset({'provider_accepted', 'delivered', 'read', 'failed'})
+
+_TERMINAL: frozenset[RecipientOccurrenceState] = frozenset(
+    {
+        RecipientOccurrenceState.satisfied,
+        RecipientOccurrenceState.cancelled,
+        RecipientOccurrenceState.suppressed,
+        RecipientOccurrenceState.escalation_evaluated,
+    }
+)
+
+
+def _current(occurrence: Occurrence) -> RecipientOccurrenceState:
+    return (
+        occurrence.state
+        if isinstance(occurrence.state, RecipientOccurrenceState)
+        else RecipientOccurrenceState(occurrence.state)
     )
 
 
-def _transition(
+async def _transition(
     session: AsyncSession, occurrence: Occurrence, state: RecipientOccurrenceState
 ) -> None:
-    """Apply a lifecycle transition and stage its event. Caller commits."""
+    """Apply a legal lifecycle transition and stage its event. Caller commits.
+
+    The Effect Boundary is enforced here, not only in workflow control flow: once
+    ``effect_boundary_at`` is set, a cancel or suppress is fatal (ADR 0092), and every
+    move must follow the accepted transition table. Re-applying the transition the row
+    is already in is a no-op, so an activity replay is harmless.
+    """
+    current = _current(occurrence)
+    if state == current:
+        return
+    if (
+        state in (RecipientOccurrenceState.cancelled, RecipientOccurrenceState.suppressed)
+        and occurrence.effect_boundary_at is not None
+    ):
+        raise ApplicationError(
+            f"occurrence {occurrence.id} crossed the Effect Boundary; cannot become {state.value}",
+            non_retryable=True,
+        )
+    if state not in _TRANSITIONS.get(current, frozenset()):
+        raise ApplicationError(
+            f"illegal transition {current.value} -> {state.value} on occurrence {occurrence.id}",
+            non_retryable=True,
+        )
     occurrence.state = state.value
     occurrence.version += 1
-    session.add(_event(occurrence, f"reminder.recipient-occurrence.{state.value}/v1"))
-
-
-def _is_suppressed(policy, fields: dict[str, object]) -> bool:
-    for cond in policy.suppressions:
-        actual = fields.get(cond.field)
-        if cond.operator == "in" and actual in cond.values:
-            return True
-        if cond.operator == "not_in" and actual not in cond.values:
-            return True
-        if cond.operator == "equals" and cond.values and actual == cond.values[0]:
-            return True
-    return False
+    await append_outbox(
+        session,
+        aggregate_type="recipient_occurrence",
+        aggregate_id=occurrence.id,
+        event_type=f"reminder.recipient-occurrence.{state.value}/v1",
+        payload=occurrence_event_payload(occurrence),
+        version=occurrence.version,
+    )
 
 
 # -- activities -------------------------------------------------------------------
@@ -233,18 +353,21 @@ async def revalidate(args: ForOccurrence) -> RevalidationResult:
         try:
             live = await ctx.source.revalidate(_subject(occurrence))
         except Exception as exc:  # the owning App says the subject is gone
-            _transition(session, occurrence, RecipientOccurrenceState.suppressed)
+            await _transition(session, occurrence, RecipientOccurrenceState.suppressed)
             await session.commit()
             return RevalidationResult(decision="suppress", reason=f"subject_unavailable: {exc}")
 
-        if _is_suppressed(release.policy, live.fields):
-            _transition(session, occurrence, RecipientOccurrenceState.suppressed)
+        if is_suppressed(release.policy, live.fields):
+            await _transition(session, occurrence, RecipientOccurrenceState.suppressed)
             await session.commit()
             return RevalidationResult(decision="suppress", reason="policy_suppression")
 
-        _transition(session, occurrence, RecipientOccurrenceState.revalidating)
+        await _transition(session, occurrence, RecipientOccurrenceState.revalidating)
         await session.commit()
-        return RevalidationResult(decision="send")
+        return RevalidationResult(
+            decision="send",
+            acknowledgement_window_seconds=int(release.acknowledgement_window.total_seconds()),
+        )
 
 
 @activity.defn
@@ -298,7 +421,7 @@ async def begin_delivery(args: BeginDeliveryArgs) -> BoundaryResult:
         occurrence.rendered_intent_digest = args.intent_digest
         occurrence.delivery_invocation_id = invocation_id
         occurrence.effect_boundary_at = datetime.datetime.now(datetime.UTC)
-        _transition(session, occurrence, RecipientOccurrenceState.effect_releasing)
+        await _transition(session, occurrence, RecipientOccurrenceState.effect_releasing)
         await session.commit()
         return BoundaryResult(invocation_id=invocation_id, intent_digest=args.intent_digest)
 
@@ -331,15 +454,15 @@ async def send_prepared(args: ForOccurrence) -> SendResult:
     except Exception:
         return SendResult(status="indeterminate")
 
-    status = getattr(outcome, "status", None)
-    if status != "succeeded":
+    if outcome.status != "succeeded":
         return SendResult(status="rejected")
 
-    ref = outcome.result.get("channel_message_ref")
+    found = outcome.result.get("channel_message_ref")
+    ref = found if isinstance(found, str) else None
     async with ctx.sessions() as session:
         occurrence = await _load(session, args.occurrence_id)
         occurrence.channel_message_ref = ref
-        _transition(session, occurrence, RecipientOccurrenceState.delivery_pending)
+        await _transition(session, occurrence, RecipientOccurrenceState.delivery_pending)
         await session.commit()
     return SendResult(status="released", channel_message_ref=ref)
 
@@ -359,14 +482,14 @@ async def resolve_lost_send(args: ForOccurrence) -> SendResult:
         )
 
     receipt = await ctx.delivery.reconcile_invocation(invocation_id)
-    effect = getattr(receipt, "effect", "indeterminate")
+    effect = receipt.effect
 
     if effect == "committed":
-        ref = getattr(receipt, "channel_message_ref", None)
+        ref = receipt.channel_message_ref
         async with ctx.sessions() as session:
             occurrence = await _load(session, args.occurrence_id)
             occurrence.channel_message_ref = ref
-            _transition(session, occurrence, RecipientOccurrenceState.delivery_pending)
+            await _transition(session, occurrence, RecipientOccurrenceState.delivery_pending)
             await session.commit()
         return SendResult(status="released", channel_message_ref=ref)
 
@@ -375,7 +498,7 @@ async def resolve_lost_send(args: ForOccurrence) -> SendResult:
 
     async with ctx.sessions() as session:
         occurrence = await _load(session, args.occurrence_id)
-        _transition(session, occurrence, RecipientOccurrenceState.indeterminate)
+        await _transition(session, occurrence, RecipientOccurrenceState.indeterminate)
         await session.commit()
     return SendResult(status="indeterminate")
 
@@ -390,14 +513,23 @@ async def record_outcome(args: RecordOutcomeArgs) -> None:
     ctx = current_context()
     async with ctx.sessions() as session:
         occurrence = await _load(session, args.occurrence_id)
-        if occurrence.state in (
-            RecipientOccurrenceState.satisfied,
-            RecipientOccurrenceState.cancelled,
-            RecipientOccurrenceState.escalation_evaluated,
-        ):
+        current = _current(occurrence)
+        if current in _TERMINAL:
             return
+        if args.outcome not in _PROVIDER_OUTCOMES:
+            raise ApplicationError(
+                f"unknown provider outcome {args.outcome!r}", non_retryable=True
+            )
         target = RecipientOccurrenceState(args.outcome)
-        _transition(session, occurrence, target)
+        if target not in _TRANSITIONS.get(current, frozenset()):
+            # A late or contradictory event (read, then delivered) never regresses
+            # authoritative state (ADR 0100); it is recorded and ignored.
+            activity.logger.warning(
+                "ignoring stale outcome %r for %s in state %s",
+                args.outcome, occurrence.id, current.value,
+            )
+            return
+        await _transition(session, occurrence, target)
         await session.commit()
 
 
@@ -415,7 +547,7 @@ async def close_occurrence(args: CloseOccurrenceArgs) -> None:
         target = RecipientOccurrenceState(args.state)
         if occurrence.state == target:
             return
-        _transition(session, occurrence, target)
+        await _transition(session, occurrence, target)
         await session.commit()
 
 
@@ -452,17 +584,36 @@ async def evaluate_escalation(args: ForOccurrence) -> EscalationResult:
                 schedule_payload=occurrence.schedule_payload,
                 fire_at_utc=datetime.datetime.now(datetime.UTC),
                 materialization=occurrence.materialization,
-                state=RecipientOccurrenceState.planned.value,
+                # Its fire instant is frozen at creation, so it is born scheduled;
+                # the planned/v1 event announces it to the adapter either way.
+                state=RecipientOccurrenceState.scheduled.value,
                 policy_version=occurrence.policy_version,
                 escalated_from=occurrence.id,
                 version=1,
             )
             session.add(escalation)
             await session.flush()
-            session.add(_event(escalation, "reminder.recipient-occurrence.planned/v1"))
+            await append_outbox(
+                session,
+                aggregate_type="recipient_occurrence",
+                aggregate_id=escalation.id,
+                event_type="reminder.recipient-occurrence.planned/v1",
+                payload=occurrence_event_payload(escalation),
+                version=escalation.version,
+            )
             escalation_id = escalation.id
 
-        _transition(session, occurrence, RecipientOccurrenceState.escalation_evaluated)
+        if (
+            release.escalation is not None
+            and release.escalation.effect_on_original == "satisfies"
+            and escalation_id
+        ):
+            obligation = await session.get(RecipientObligation, occurrence.obligation_id)
+            if obligation is not None and obligation.status == "active":
+                obligation.status = "satisfied"
+                obligation.version += 1
+
+        await _transition(session, occurrence, RecipientOccurrenceState.escalation_evaluated)
         await session.commit()
         return EscalationResult(escalation_occurrence_id=escalation_id)
 
@@ -471,9 +622,9 @@ async def _ensure_obligation(session, occurrence: Occurrence, target: PersonRefe
     """The escalation target's own Recipient Obligation on this reminder (ADR 0030).
 
     Reuses an active one if the target is already a recipient; otherwise creates it.
-    Sibling occurrences may escalate to the same target concurrently, so the insert is
-    made safe under contention: if another activity created the obligation first, the
-    savepoint is rolled back and the existing row is returned.
+    Sibling occurrences may escalate to the same target concurrently, so the
+    check-then-insert is serialised by a process-local lock; the unique constraint is
+    the cross-process backstop, recovered by a Temporal retry of this activity.
     """
     existing = await _find_obligation(session, occurrence, target)
     if existing is not None:

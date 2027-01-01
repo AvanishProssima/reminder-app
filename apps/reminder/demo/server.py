@@ -63,6 +63,8 @@ async def main() -> None:
     demo.bind_client(client)
 
     app = create_app(settings.database_url, create_schema=True, demo=True)
+    # ledger-verified acknowledgements reach the waiting workflow through the gateway
+    app.state.workflow_signaler = gateway
     # Create the schema up front: the seed loop and worker poll the database as soon
     # as they start, so they cannot wait on the app's startup event to do it.
     from apps.reminder.app.database import (

@@ -55,9 +55,9 @@ def upgrade() -> None:
         sa.Column("id", sa.String(), primary_key=True),
         sa.Column("consumer_id", sa.String(), nullable=False),
         sa.Column("event_id", sa.String(), nullable=False),
+        sa.Column("aggregate_id", sa.String(), nullable=False),
         sa.Column("status", sa.String(), nullable=False),
         sa.Column("applied_version", sa.BigInteger(), nullable=False),
-        sa.Column("attempt_count", sa.Integer(), nullable=False),
         sa.UniqueConstraint("consumer_id", "event_id", name="uq_inbox_consumer_event"),
         *timestamps,
     )
@@ -97,7 +97,6 @@ def upgrade() -> None:
         sa.Column("channel_message_ref", sa.String(), nullable=True),
         sa.Column("effect_boundary_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("escalated_from", sa.String(), nullable=True),
-        sa.Column("escalation_of", sa.String(), nullable=True),
         sa.Column("version", sa.BigInteger(), nullable=False),
         # One scheduled occurrence per (obligation, schedule version). Escalations are
         # exempt: several recipients may escalate to one shared target obligation.

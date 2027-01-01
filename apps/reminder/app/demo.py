@@ -126,7 +126,7 @@ async def cancel(occurrence_id: str, request: Request):
         raise HTTPException(status_code=503, detail="demo not bound to Temporal")
     handle = _client.get_workflow_handle(workflow_id_for(occurrence_id))
     await handle.signal(
-        RecipientOccurrenceWorkflow.cancel_occurrence, CancelSignal(schedule_version=0)
+        RecipientOccurrenceWorkflow.cancel_occurrence, CancelSignal()
     )
     return {"signalled": "cancel"}
 

@@ -20,6 +20,8 @@ import logging
 from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError
 from temporalio.worker import Worker
 
 from apps.reminder.app.adapters import DeliveryCorrelationAdapter, OrchestrationAdapter
@@ -31,6 +33,7 @@ from apps.reminder.app.workflows.activities import (
     ActivityContext,
     set_activity_context,
 )
+from contracts.v1.delivery import ProviderOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -45,46 +48,71 @@ class TemporalGateway:
         self._task_queue = task_queue
 
     async def start(self, workflow_id: str, occurrence_id: str, fire_at, version: int):
+        """Start (or confirm) the occurrence workflow.
+
+        The workflow id IS the occurrence id, so an already-running workflow is the
+        idempotent-success outcome for a replayed event (ADR 0027), not an error.
+        """
+        from apps.reminder.app.database import as_utc
         from contracts.v1.workflow import OccurrenceInput
 
-        fire = fire_at if fire_at.tzinfo else fire_at.replace(tzinfo=datetime.UTC)
-        handle = await self._client.start_workflow(
-            RecipientOccurrenceWorkflow.run,
-            OccurrenceInput(
-                occurrence_id=occurrence_id,
-                reminder_key="",
-                fire_at_utc=fire,
-                schedule_version=version,
-            ),
-            id=workflow_id,
-            task_queue=self._task_queue,
-            # a workflow id is the occurrence id: a replayed start must not spawn a second run
-            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-        )
-        return handle
+        try:
+            return await self._client.start_workflow(
+                RecipientOccurrenceWorkflow.run,
+                OccurrenceInput(
+                    occurrence_id=occurrence_id,
+                    fire_at_utc=as_utc(fire_at),
+                    schedule_version=version,
+                ),
+                id=workflow_id,
+                task_queue=self._task_queue,
+                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+            )
+        except WorkflowAlreadyStartedError:
+            logger.info("workflow %s already running; replay treated as success", workflow_id)
+            return None
 
     async def signal_reschedule(self, workflow_id: str, fire_at, version: int) -> None:
+        from apps.reminder.app.database import as_utc
         from contracts.v1.workflow import RescheduleSignal
 
-        fire = fire_at if fire_at.tzinfo else fire_at.replace(tzinfo=datetime.UTC)
-        await self._client.get_workflow_handle(workflow_id).signal(
-            RecipientOccurrenceWorkflow.reschedule,
-            RescheduleSignal(fire_at_utc=fire, schedule_version=version),
-        )
+        try:
+            await self._client.get_workflow_handle(workflow_id).signal(
+                RecipientOccurrenceWorkflow.reschedule,
+                RescheduleSignal(fire_at_utc=as_utc(fire_at), schedule_version=version),
+            )
+        except RPCError:
+            logger.warning("reschedule for finished workflow %s ignored", workflow_id)
 
     async def signal_cancel(self, workflow_id: str) -> None:
         from contracts.v1.workflow import CancelSignal
 
-        await self._client.get_workflow_handle(workflow_id).signal(
-            RecipientOccurrenceWorkflow.cancel_occurrence, CancelSignal(schedule_version=0)
-        )
+        try:
+            await self._client.get_workflow_handle(workflow_id).signal(
+                RecipientOccurrenceWorkflow.cancel_occurrence, CancelSignal()
+            )
+        except RPCError:
+            logger.warning("cancel for finished workflow %s ignored", workflow_id)
 
-    async def signal_outcome(self, workflow_id: str, outcome: str, event_id: str) -> None:
+    async def signal_outcome(
+        self, workflow_id: str, outcome: ProviderOutcome, event_id: str
+    ) -> None:
         from contracts.v1.workflow import ChannelOutcomeSignal
 
+        try:
+            await self._client.get_workflow_handle(workflow_id).signal(
+                RecipientOccurrenceWorkflow.channel_outcome,
+                ChannelOutcomeSignal(outcome=outcome, event_id=event_id),
+            )
+        except RPCError:
+            logger.warning("outcome for finished workflow %s ignored", workflow_id)
+
+    async def signal_acknowledged(self, workflow_id: str) -> None:
+        from contracts.v1.workflow import AcknowledgeSignal
+
         await self._client.get_workflow_handle(workflow_id).signal(
-            RecipientOccurrenceWorkflow.channel_outcome,
-            ChannelOutcomeSignal(outcome=outcome, event_id=event_id),
+            RecipientOccurrenceWorkflow.acknowledge,
+            AcknowledgeSignal(acknowledged_at=datetime.datetime.now(datetime.UTC)),
         )
 
 
@@ -102,6 +130,11 @@ async def run(*, temporal_address: str | None = None, source=None, delivery=None
     sessions = make_session_factory(engine)
     delivery = delivery or FakeWhatsApp()
     source = source or FakeErp()
+    if isinstance(delivery, FakeWhatsApp) or isinstance(source, FakeErp):
+        logger.warning(
+            "running on in-process contract fakes - NOTHING real will be sent; "
+            "pass real source/delivery ports for production"
+        )
     set_activity_context(ActivityContext(sessions=sessions, delivery=delivery, source=source))
 
     client = await Client.connect(

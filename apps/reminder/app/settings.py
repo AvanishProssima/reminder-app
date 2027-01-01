@@ -29,9 +29,5 @@ class Settings(BaseSettings):
     temporal_namespace: str = "default"
     temporal_task_queue: str = "reminder-recipient-occurrence"
 
-    # Delivery and source seams. Until the real Apps exist behind the Gateway, the
-    # in-process contract fakes stand in for them (see test_support).
-    use_contract_fakes: bool = True
-
 
 settings = Settings()

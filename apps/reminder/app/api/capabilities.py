@@ -55,8 +55,6 @@ def require_capability(capability_id: str):
 
     def _guard(request: Request) -> dict:
         claims = _claims(request)
-        if claims is None:
-            raise HTTPException(status_code=401, detail="missing invocation token")
         if claims["capability_id"] != capability_id:
             raise HTTPException(status_code=403, detail="token is not for this capability")
         return claims
@@ -168,10 +166,18 @@ async def read_occurrence(occurrence_id: str, request: Request) -> OccurrenceVie
     dependencies=[Depends(require_capability("reminder.recipient-occurrence.acknowledge/v1"))],
 )
 async def acknowledge_occurrence(occurrence_id: str, body: AcknowledgeRequest, request: Request):
+    signaler = getattr(request.app.state, "workflow_signaler", None)
     async with request.app.state.sessions() as session:
         now = datetime.datetime.now(datetime.UTC)
         result = await acknowledge(session, body.action, body.proof, now=now)
         await session.commit()
+    # The ledger is authoritative; the signal only tells the waiting workflow that
+    # its Completion Criterion is met. Without a bound worker, the workflow still
+    # ends by escalation when its window closes.
+    if result.satisfied and signaler is not None:
+        from apps.reminder.app.occurrence import workflow_id_for
+
+        await signaler.signal_acknowledged(workflow_id_for(occurrence_id))
     return result
 
 

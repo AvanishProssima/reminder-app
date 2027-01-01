@@ -41,7 +41,7 @@ def _parse_anchor(value: object) -> datetime.date | None:
         return None
 
 
-def _bundle_digest(bundle: EvaluationEvidenceBundle) -> str:
+def bundle_digest(bundle: EvaluationEvidenceBundle) -> str:
     """Digest the bundle with subjects in canonical order.
 
     Subjects are gathered in parallel, so their order is not meaningful;
@@ -60,7 +60,9 @@ def _bundle_digest(bundle: EvaluationEvidenceBundle) -> str:
     return digest(data)
 
 
-def _is_suppressed(policy: ReminderPolicy, subject_fields: dict[str, object]) -> bool:
+def is_suppressed(policy: ReminderPolicy, subject_fields: dict[str, object]) -> bool:
+    """The one definition of "this subject is suppressed". Live revalidation (ADR 0031)
+    must agree with evaluation, so both import this rather than re-deriving it."""
     for cond in policy.suppressions:
         actual = subject_fields.get(cond.field)
         if cond.operator == "in" and actual in cond.values:
@@ -88,7 +90,7 @@ def evaluate(policy: ReminderPolicy, bundle: EvaluationEvidenceBundle) -> Evalua
             resource_id=subject.resource_id,
         )
 
-        if _is_suppressed(policy, subject.fields):
+        if is_suppressed(policy, subject.fields):
             key = _reminder_key(policy, subject.resource_id)
             removed.append(key)
             explanations.append(f"{subject.resource_id}: suppressed by policy")
@@ -152,7 +154,7 @@ def evaluate(policy: ReminderPolicy, bundle: EvaluationEvidenceBundle) -> Evalua
         policy_id=policy.policy_id,
         policy_version=policy.version,
         evaluator_release=EVALUATOR_RELEASE,
-        evidence_bundle_digest=_bundle_digest(bundle),
+        evidence_bundle_digest=bundle_digest(bundle),
         desired=desired,
         removed=sorted(set(removed)),
         unchanged=[],

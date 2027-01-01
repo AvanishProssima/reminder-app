@@ -1,10 +1,9 @@
 """Live end-to-end run against a real Temporal dev server.
 
-Seeds the ERP seam so revalidation passes, runs the production-shaped worker, and
-drives one occurrence through the complete cycle: scheduled -> revalidating ->
-effect_releasing -> delivery_pending -> acknowledged -> satisfied. Provider evidence
-and the acknowledgement are delivered the way the platform would: through the
-adapters, as events.
+Seeds the ERP seam so revalidation passes, then runs the production-shaped worker:
+temporal orchestration, adapters, and the real activity chain. Delivery goes to the
+in-process fake. (This script was superseded by demo/server.py, which adds the HTTP
+app and console; it is kept as the minimal worker-only example.)
 """
 
 import asyncio

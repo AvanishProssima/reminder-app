@@ -2,7 +2,7 @@
 
 **Built by Avanish Upadhyay as an intern at Prossima Technologies · June–July 2026, taken live December 2026–January 2027**
 
-> I designed and built the **Reminder App**: a governed, production-shaped notification microservice for an enterprise "governed workspace" platform. The project ran end-to-end — from a working autonomous-agent prototype, through 112 written Architecture Decision Records, to a rigorously tested microservice with frozen versioned contracts, a pure deterministic domain engine, and a hard security boundary around message delivery — and then I took it **live on a real Temporal server**, where a reminder now fires, delivers, and completes end-to-end. Every claim below is verifiable in the repositories: ~28,000 lines of code and documentation, 652 passing tests (125 in the microservice + 527 in the prototype), lint and type-check clean throughout, and a recorded demo at [video/reminder-app-demo.mp4](video/reminder-app-demo.mp4).
+> I designed and built the **Reminder App**: a governed, production-shaped notification microservice for an enterprise "governed workspace" platform. The project ran end-to-end — from a working autonomous-agent prototype, through 112 written Architecture Decision Records, to a rigorously tested microservice with frozen versioned contracts, a pure deterministic domain engine, and a hard security boundary around message delivery — and then I took it **live on a real Temporal server**, where a reminder now fires, delivers, and completes end-to-end. Every claim below is verifiable in the repositories: ~28,000 lines of code and documentation, 657 passing tests (130 in the microservice + 527 in the prototype), lint and type-check clean throughout, and a recorded demo at [video/reminder-app-demo.mp4](video/reminder-app-demo.mp4).
 
 ---
 
@@ -124,7 +124,7 @@ REMINDER APP internals:
 
 ## 4. How I verified it (the part most portfolios skip)
 
-- **125 tests** in the microservice — and the engine suite still runs in seconds; `ruff` + `mypy` clean across all 72 source files; CI (GitHub Actions, Python 3.11) runs all three on every push and PR. The Alembic migrations apply cleanly and produce a schema identical to the ORM models (zero drift).
+- **130 tests** in the microservice — and the engine suite still runs in seconds; `ruff` + `mypy` clean across all 72 source files; CI (GitHub Actions, Python 3.11) runs all three on every push and PR. The Alembic migrations apply cleanly and produce a schema identical to the ORM models (zero drift).
 - **An 18-test chaos suite against the real Temporal test server** — not mocks: lost send responses resolved from Effect Receipts, boundary-crossing cancels that cannot unsend, conflicting boundary replays, stale reschedules ignored, suppression on live revalidation, escalation after the 48-hour window, shared-manager escalation races, provider-evidence ordering, and a 100-recipient fan-out with exactly-once delivery.
 - **9 contract tests on the fakes themselves** — a stand-in that drifted from its contract would prove nothing, so the fakes' own promises (exact-replay returns the original receipt; a lost response leaves a committed receipt to reconcile) are pinned by tests.
 - **Pinned golden digests** (`test_evaluator.py`): real tender and purchase-order policy scenarios whose plan digests are committed to the repo — any unintended evaluator change breaks the build, and intentional changes must bump `EVALUATOR_RELEASE` in the same commit.
@@ -149,7 +149,7 @@ Python 3.11 · FastAPI · Pydantic 2 · SQLAlchemy 2 (async) · PostgreSQL + asy
 |---|---|
 | Prototype (working v1.0, June–July) | ~17,000 LOC (Python + TS), 527 passing tests, real WhatsApp delivery |
 | Architecture foundation | 112 ADRs + 5 architecture documents ≈ 43,000 words, 17 diagrams |
-| reminder-app microservice (M0–M6) | ~7,600 LOC, 14 frozen contract modules, 9 tables, 3 migrations, 125 tests |
+| reminder-app microservice (M0–M6) | ~8,100 LOC, 14 frozen contract modules, 9 tables, 3 migrations, 130 tests |
 | Verification | ruff + mypy + pytest green locally in both repos; 18-test Temporal chaos suite; CI configured on 3.11 |
 | Live demo | `temporal server start-dev` + one command; recorded at `video/reminder-app-demo.mp4` |
 | Git history | Jun 19 – Jul 17 2026 (phases 1–3), Dec 31 2026 – Jan 1 2027 (M6): milestone-tagged commits (`M0:` … `M6:`), each with a written exit gate |

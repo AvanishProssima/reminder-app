@@ -94,9 +94,9 @@ class ConsumerInbox(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     consumer_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
     event_id: Mapped[str] = mapped_column(String, nullable=False)
+    aggregate_id: Mapped[str] = mapped_column(String, nullable=False, default="")
     status: Mapped[str] = mapped_column(String, nullable=False, default="received")
     applied_version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class PolicyRelease(Base, TimestampMixin):
@@ -198,7 +198,6 @@ class Occurrence(Base, TimestampMixin):
         DateTime(timezone=True), nullable=True
     )
     escalated_from: Mapped[str | None] = mapped_column(String, nullable=True)
-    escalation_of: Mapped[str | None] = mapped_column(String, nullable=True)
     version: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1)
 
 

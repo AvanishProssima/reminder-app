@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import select, update
 
 from apps.reminder.app.adapters import (
+    ORCHESTRATION_CONSUMER,
     DeliveryCorrelationAdapter,
     OrchestrationAdapter,
 )
@@ -145,19 +146,22 @@ async def test_a_cancellation_is_forwarded_as_a_cancel(wired) -> None:
 
 
 async def test_a_stale_event_arriving_after_a_newer_one_is_ignored(wired) -> None:
-    """The Reminder event version is an ordering fence (ADR 0090)."""
-    sessions, temporal, _, adapter, _ = wired
-    occurrence = (await _planned(sessions))[0]
-    async with sessions() as session:
-        await adapter.relay_once(session)
-        await session.commit()
+    """The Reminder event version is an ordering fence (ADR 0090).
 
-    # a stale "planned" event lands after the workflow is already running
+    The stale replan of an already-started occurrence must not re-issue a start:
+    only the genuine starts go through, the stale event is marked applied unused.
+    """
+    sessions, temporal, _, adapter, _ = wired
+    first, second = await _planned(sessions, audience=BOTH)
+    await _relay(sessions, adapter)
+    assert len(temporal.started) == 2
+
+    # a stale "planned" event (version 0) lands after both workflows are running
     async with sessions() as session:
         session.add(
             OutboxRecord(
                 aggregate_type="recipient_occurrence",
-                aggregate_id=occurrence.id,
+                aggregate_id=first.id,
                 event_type="reminder.recipient-occurrence.planned/v1",
                 payload_digest="sha256:stale",
                 version=0,
@@ -166,7 +170,17 @@ async def test_a_stale_event_arriving_after_a_newer_one_is_ignored(wired) -> Non
         await session.commit()
     await _relay(sessions, adapter)
 
-    assert len(temporal.started) == 2  # only the two genuine starts
+    assert len(temporal.started) == 2  # the stale event contributed no start
+    async with sessions() as session:
+        stale_receipt = (
+            await session.execute(
+                select(ConsumerInbox).where(
+                    ConsumerInbox.consumer_id == ORCHESTRATION_CONSUMER,
+                    ConsumerInbox.applied_version == 0,
+                )
+            )
+        ).scalar_one()
+    assert stale_receipt.status == "applied"  # consumed, deliberately unused
 
 
 # -- Delivery Correlation Adapter: provider events -> signals ----------------------

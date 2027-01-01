@@ -44,6 +44,7 @@ with workflow.unsafe.imports_passed_through():
         ChannelOutcomeSignal,
         OccurrenceInput,
         OccurrenceStatus,
+        Phase,
         RescheduleSignal,
     )
 
@@ -60,7 +61,8 @@ _RETRY = RetryPolicy(maximum_attempts=4)
 class RecipientOccurrenceWorkflow:
     def __init__(self) -> None:
         self._occurrence_id = ""
-        self._phase = "scheduled"
+        self._phase: Phase = "scheduled"
+        self._seen_events: set[str] = set()
         self._fire_at: datetime.datetime | None = None
         self._schedule_version = 1
         self._intent_digest: str | None = None
@@ -92,6 +94,9 @@ class RecipientOccurrenceWorkflow:
 
     @workflow.signal
     async def channel_outcome(self, signal: ChannelOutcomeSignal) -> None:
+        if signal.event_id in self._seen_events:
+            return  # at-least-once delivery: the same event never applies twice
+        self._seen_events.add(signal.event_id)
         self._evidence.append(signal)
 
     @workflow.signal
@@ -127,12 +132,17 @@ class RecipientOccurrenceWorkflow:
             return await self._finish("suppressed")
         if revalidated.decision == "cancel":
             return await self._finish("cancelled")
+        if self._cancelled:
+            # a cancel that landed while revalidation ran: still pre-boundary
+            return await self._finish("cancelled")
 
         prepared = await workflow.execute_activity(
             prepare_message, ForOccurrence(occurrence_id=occurrence.occurrence_id),
             start_to_close_timeout=_SHORT, retry_policy=_RETRY,
         )
         self._intent_digest = prepared.intent_digest
+        if self._cancelled:
+            return await self._finish("cancelled")
 
         # -- THE EFFECT BOUNDARY (ADR 0092) ------------------------------------
         self._phase = "effect_releasing"
@@ -158,13 +168,21 @@ class RecipientOccurrenceWorkflow:
                 resolve_lost_send, ForOccurrence(occurrence_id=occurrence.occurrence_id),
                 start_to_close_timeout=_SHORT, retry_policy=_RETRY,
             )
+        if sent.status == "indeterminate":
+            # Neither provably sent nor provably absent: the row is `indeterminate`
+            # and stops here for operator resolution (ADR 0049). It is never
+            # relabelled `failed` - that would rewrite provider-evidence history.
+            return self._halt("indeterminate")
         if sent.status != "released":
             return await self._finish("failed")
 
         # -- Wait for evidence, then apply the Completion Criterion -------------
         self._phase = "awaiting_acknowledgement"
-        window = datetime.timedelta(seconds=occurrence.acknowledgement_window_seconds)
-        deadline = workflow.now() + window
+        window_seconds = (
+            revalidated.acknowledgement_window_seconds
+            or occurrence.acknowledgement_window_seconds
+        )
+        deadline = workflow.now() + datetime.timedelta(seconds=window_seconds)
         while not self._acknowledged:
             for event in self._drain_evidence():
                 await workflow.execute_activity(
@@ -229,6 +247,12 @@ class RecipientOccurrenceWorkflow:
     def _drain_evidence(self) -> list[ChannelOutcomeSignal]:
         drained, self._evidence = self._evidence, []
         return drained
+
+    def _halt(self, outcome: Phase) -> str:
+        """Stop without closing: the row already carries the terminal state (ADR 0049)."""
+        self._outcome = outcome
+        self._phase = outcome
+        return outcome
 
     async def _finish(self, outcome: ClosingOutcome) -> str:
         """Record the terminal outcome in the Reminder App, then return it.

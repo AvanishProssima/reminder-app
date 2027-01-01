@@ -9,21 +9,20 @@ occurrence cancelled. Every change stages its Lifecycle Event on the outbox.
 
 from __future__ import annotations
 
-import datetime
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.reminder.app.audit import append_outbox
+from apps.reminder.app.database import as_utc
 from apps.reminder.app.database.models import (
     Occurrence,
-    OutboxRecord,
     RecipientObligation,
     Reminder,
 )
+from apps.reminder.app.evaluator import bundle_digest
 from apps.reminder.app.materialize import materialize
 from apps.reminder.app.occurrence import occurrence_event_payload
 from apps.reminder.app.reconcile import reconcile
-from contracts.v1.canonical import digest
 from contracts.v1.evidence import EvaluationEvidenceBundle
 from contracts.v1.occurrence import RecipientOccurrenceState
 from contracts.v1.plan import DesiredReminder, DesiredReminderPlan, compute_plan_digest
@@ -55,22 +54,10 @@ def verify_plan(plan: DesiredReminderPlan, evidence: EvaluationEvidenceBundle) -
     """Reject a plan that was tampered with or built from different evidence."""
     if plan.plan_digest != compute_plan_digest(plan):
         raise PlanDigestMismatch("plan digest does not match plan content")
-    if plan.evidence_bundle_digest != evidence_digest(evidence):
+    if plan.evidence_bundle_digest != bundle_digest(evidence):
         raise PlanEvidenceMismatch("plan was not evaluated from this evidence bundle")
 
 
-def evidence_digest(evidence: EvaluationEvidenceBundle) -> str:
-    """Bundle digest in the evaluator's canonical subject order (ADR 0089)."""
-    data = evidence.model_dump(mode="json")
-    data["subjects"] = sorted(
-        data["subjects"],
-        key=lambda s: (
-            s.get("installation_id", ""),
-            s.get("resource_type", ""),
-            s.get("resource_id", ""),
-        ),
-    )
-    return digest(data)
 
 
 async def reconcile_plan(
@@ -176,7 +163,7 @@ async def schedule_from_plan(
                 scheduled.append(occurrence)
                 continue
             else:
-                occurrence = _reschedule(session, occurrence, desired, fire)
+                occurrence = await _reschedule(session, occurrence, desired, fire)
             scheduled.append(occurrence)
 
         await _cancel_orphaned(session, reminder)
@@ -196,7 +183,7 @@ def _same_schedule(occurrence: Occurrence, desired: DesiredReminder, fire) -> bo
     return (
         occurrence.schedule_payload == desired.schedule.model_dump(mode="json")
         and occurrence.fire_at_utc is not None
-        and _utc(occurrence.fire_at_utc) == fire.fire_at_utc
+        and as_utc(occurrence.fire_at_utc) == fire.fire_at_utc
     )
 
 
@@ -223,11 +210,18 @@ async def _create(
     )
     session.add(occurrence)
     await session.flush()
-    session.add(_event(occurrence, "reminder.recipient-occurrence.planned/v1"))
+    await append_outbox(
+        session,
+        aggregate_type="recipient_occurrence",
+        aggregate_id=occurrence.id,
+        event_type="reminder.recipient-occurrence.planned/v1",
+        payload=occurrence_event_payload(occurrence),
+        version=occurrence.version,
+    )
     return occurrence
 
 
-def _reschedule(
+async def _reschedule(
     session: AsyncSession, occurrence: Occurrence, desired: DesiredReminder, fire
 ) -> Occurrence:
     occurrence.schedule_version += 1
@@ -236,19 +230,17 @@ def _reschedule(
     occurrence.materialization = fire.provenance.model_dump(mode="json")
     occurrence.policy_version = desired.policy_version
     occurrence.version += 1
-    session.add(_event(occurrence, "reminder.recipient-occurrence.rescheduled/v1"))
+    await append_outbox(
+        session,
+        aggregate_type="recipient_occurrence",
+        aggregate_id=occurrence.id,
+        event_type="reminder.recipient-occurrence.rescheduled/v1",
+        payload=occurrence_event_payload(occurrence),
+        version=occurrence.version,
+    )
     return occurrence
 
 
-def _event(occurrence: Occurrence, event_type: str) -> OutboxRecord:
-    """A Lifecycle Event row staged on the session; carries references, never content."""
-    return OutboxRecord(
-        aggregate_type="recipient_occurrence",
-        aggregate_id=occurrence.id,
-        event_type=event_type,
-        payload_digest=digest(occurrence_event_payload(occurrence)),
-        version=occurrence.version,
-    )
 
 
 async def _cancel_orphaned(session: AsyncSession, reminder: Reminder) -> None:
@@ -271,7 +263,14 @@ async def _cancel_orphaned(session: AsyncSession, reminder: Reminder) -> None:
 async def _cancel(session: AsyncSession, occurrence: Occurrence) -> None:
     occurrence.state = RecipientOccurrenceState.cancelled.value
     occurrence.version += 1
-    session.add(_event(occurrence, "reminder.recipient-occurrence.cancelled/v1"))
+    await append_outbox(
+        session,
+        aggregate_type="recipient_occurrence",
+        aggregate_id=occurrence.id,
+        event_type="reminder.recipient-occurrence.cancelled/v1",
+        payload=occurrence_event_payload(occurrence),
+        version=occurrence.version,
+    )
 
 
 async def list_occurrences(session: AsyncSession, reminder_key: str) -> list[Occurrence]:
@@ -283,5 +282,3 @@ async def list_occurrences(session: AsyncSession, reminder_key: str) -> list[Occ
     return list(result.scalars())
 
 
-def _utc(value: datetime.datetime) -> datetime.datetime:
-    return value if value.tzinfo else value.replace(tzinfo=datetime.UTC)

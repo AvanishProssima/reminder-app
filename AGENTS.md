@@ -57,18 +57,24 @@ win — raise it, don't silently code around it. The build roadmap is `docs/PLAN
 **Not yet built (do not assume it exists):**
 - **Real App seams** — delivery and source go through in-process contract fakes; the
   Gateway, ERP, Contact, and WhatsApp Apps are still interfaces only (`worker.run`
-  accepts real ports when they exist).
-- Occurrence-level rejection audit-evidence rows; Inbox `work_pending` reclaim worker
-  (a crashed pass is re-driven by the next relay tick).
-- Recurrence / rolling horizon; Coordinated Fan-out start-skew measurement (fan-out
-  itself is tested at 100 recipients); governance tombstone/purge (M7).
-- Free-text acknowledgement proposals; Correction Occurrences.
+  accepts real ports when they exist, and logs a loud warning when the fakes are in).
+- The **Work Outbox table** of ADR 0090 is approximated, not built: relay_once
+  receives durably before applying and the gateway treats an already-started id as
+  success, but there is no separate consumer work-queue table yet.
+- **Gap detection** quarantines a version-gapped event for operators; the governed
+  WhatsApp/Reminder state read that would reconcile it is M7+.
+- Escalation effects `supplements`/`transfers` (only `satisfies` and the default
+  `leaves_outstanding` are applied); audience-completion aggregation (M8).
+- Recurrence / rolling horizon; fan-out start-skew measurement (fan-out itself is
+  bounded at 16 concurrent and tested at 100 recipients); worker-restart crash tests
+  (deterministic replay is covered by the Replayer test); governance tombstone/purge
+  (M7). Free-text acknowledgement proposals; Correction Occurrences.
 
 ## Setup commands
 
 ```bash
 pip install -e ".[dev]"          # install runtime + dev deps (Python >=3.11)
-pytest                           # run all tests (125 as of M6)
+pytest                           # run all tests (130 as of M6)
 ruff check .                     # lint
 mypy contracts apps              # typecheck
 ```

@@ -38,7 +38,7 @@ from apps.reminder.app.workflows.activities import (
 from apps.reminder.test_support import FakeErp, FakeWhatsApp
 from apps.reminder.test_support.fake_whatsapp import ProviderRejected
 from apps.reminder.tests.scenarios import BOTH, JAVED, apply_plan, tender, tender_release
-from contracts.v1.delivery import RevalidatedSubject
+from contracts.v1.delivery import ProviderOutcome, RevalidatedSubject
 from contracts.v1.identifiers import PersonReference, ResourceReference
 from contracts.v1.workflow import (
     AcknowledgeSignal,
@@ -91,7 +91,6 @@ class Harness:
             RecipientOccurrenceWorkflow.run,
             OccurrenceInput(
                 occurrence_id=occurrence.id,
-                reminder_key=occurrence.reminder_key,
                 fire_at_utc=_aware(occurrence.fire_at_utc),
                 schedule_version=occurrence.schedule_version,
                 acknowledgement_window_seconds=WINDOW_SECONDS,
@@ -189,10 +188,10 @@ class Harness:
         await self.signal(
             occurrence_id,
             RecipientOccurrenceWorkflow.cancel_occurrence,
-            CancelSignal(schedule_version=1),
+            CancelSignal(),
         )
 
-    async def evidence(self, occurrence_id: str, *outcomes: str) -> None:
+    async def evidence(self, occurrence_id: str, *outcomes: ProviderOutcome) -> None:
         for outcome in outcomes:
             await self.signal(
                 occurrence_id,
@@ -462,7 +461,8 @@ async def test_no_acknowledgement_within_the_window_escalates(harness) -> None:
     escalation = escalations[0]
     assert escalation.person_resource_id == "person_rajat"  # the Escalation Rule's target
     assert escalation.escalated_from == occurrence.id
-    assert escalation.state == "planned"
+    # born scheduled: its fire instant and provenance are frozen at creation
+    assert escalation.state == "scheduled"
     # the source keeps its delivery history: marked, never rewritten
     assert (await harness.stored(occurrence.id)).channel_message_ref is not None
 
